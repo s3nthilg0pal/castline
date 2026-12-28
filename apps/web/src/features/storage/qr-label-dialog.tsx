@@ -61,7 +61,7 @@ export function QrLabelDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-sm">
+      <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>Printable QR Label</DialogTitle>
           <DialogDescription>
@@ -71,7 +71,7 @@ export function QrLabelDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="qr-print-area flex flex-col items-center gap-3 rounded-lg border border-border bg-white p-5 text-center text-zinc-900">
+        <div className="qr-print-area flex w-full min-w-0 flex-col items-center gap-3 overflow-hidden rounded-lg border border-border bg-white p-5 text-center text-zinc-900">
           {isGuestTarget && (
             <Badge
               variant="outline"
@@ -96,7 +96,9 @@ export function QrLabelDialog({
               </p>
             )}
           </div>
-          <p className="max-w-full truncate font-mono text-[10px] text-zinc-400">{fullUrl}</p>
+          <p className="w-full break-all font-mono text-[10px] leading-snug text-zinc-400">
+            {fullUrl}
+          </p>
         </div>
 
         <DialogFooter>
