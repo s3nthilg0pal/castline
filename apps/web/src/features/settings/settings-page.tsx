@@ -189,14 +189,14 @@ export function SettingsPage() {
           <div className="space-y-1.5">
             <Label htmlFor="guest-portal-url">Guest Portal Base URL</Label>
             <p className="text-xs text-muted-foreground">
-              Public read-only URL (e.g. your Azure Static Web App) that printable QR labels link
-              to. Leave empty to link to this private app instead.
+              Public read-only URL (e.g. https://garage.senthil.nz on Cloudflare) that printable QR
+              labels link to. Leave empty to link to this private app instead.
             </p>
             <div className="flex flex-col gap-2 pt-1 sm:flex-row">
               <Input
                 id="guest-portal-url"
                 type="url"
-                placeholder="https://castline-guest.azurestaticapps.net"
+                placeholder="https://garage.senthil.nz"
                 value={guestUrl}
                 onChange={(e) => setGuestUrl(e.target.value)}
               />
