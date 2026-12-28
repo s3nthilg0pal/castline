@@ -1,0 +1,396 @@
+namespace castline_api
+
+// DTOs for collection items (cars), images, filters, and pagination.
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct CarImageDto {
+    pub id: str,
+    pub car_id: str,
+    pub mime_type: str,
+    pub byte_size: i64,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub sort_order: i32,
+    pub is_primary: bool,
+    pub created_at: str,
+    pub original_url: str,
+    pub thumb_url: str,
+}
+
+@derive(sql.Row)
+pub struct CarImageRow {
+    pub id: str,
+    pub car_id: str,
+    pub storage_key: str,
+    pub thumb_key: Option<str>,
+    pub mime_type: str,
+    pub byte_size: i64,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub sort_order: i32,
+    pub is_primary: bool,
+    pub created_at: str,
+}
+
+pub fn image_row_to_dto(move r: CarImageRow) -> CarImageDto {
+    let oid = r.id.clone()
+    let tid = r.id.clone()
+    CarImageDto {
+        id: r.id,
+        car_id: r.car_id,
+        mime_type: r.mime_type,
+        byte_size: r.byte_size,
+        width: r.width,
+        height: r.height,
+        sort_order: r.sort_order,
+        is_primary: r.is_primary,
+        created_at: r.created_at,
+        original_url: "/api/media/cars/$oid/original",
+        thumb_url: "/api/media/cars/$tid/thumb",
+    }
+}
+
+@derive(sql.Row)
+pub struct CarTagRow {
+    pub car_id: str,
+    pub id: str,
+    pub name: str,
+    pub color: Option<str>,
+}
+
+@derive(sql.Row)
+pub struct CarSummaryRow {
+    pub id: str,
+    pub vehicle_model: str,
+    pub vehicle_manufacturer_id: Option<str>,
+    pub vehicle_manufacturer_name: Option<str>,
+    pub vehicle_year: Option<i32>,
+    pub colour: Option<str>,
+    pub diecast_manufacturer_id: str,
+    pub diecast_manufacturer_name: str,
+    pub scale_id: Option<str>,
+    pub scale_label: Option<str>,
+    pub series_id: Option<str>,
+    pub series_name: Option<str>,
+    pub edition_id: Option<str>,
+    pub edition_name: Option<str>,
+    pub edition_color: Option<str>,
+    pub release_year: Option<i32>,
+    pub casting_number: Option<str>,
+    pub product_number: Option<str>,
+    pub quantity: i32,
+    pub purchase_date: Option<str>,
+    pub purchase_price: Option<str>,
+    pub purchase_currency: str,
+    pub ownership_status: str,
+    pub location_id: Option<str>,
+    pub location_name: Option<str>,
+    pub is_favourite: bool,
+    pub archived_at: Option<str>,
+    pub primary_image_id: Option<str>,
+    pub image_count: i64,
+    pub created_at: str,
+    pub updated_at: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct CarSummaryDto {
+    pub id: str,
+    pub vehicle_model: str,
+    pub vehicle_manufacturer_id: Option<str>,
+    pub vehicle_manufacturer_name: Option<str>,
+    pub vehicle_year: Option<i32>,
+    pub colour: Option<str>,
+    pub diecast_manufacturer_id: str,
+    pub diecast_manufacturer_name: str,
+    pub scale_id: Option<str>,
+    pub scale_label: Option<str>,
+    pub series_id: Option<str>,
+    pub series_name: Option<str>,
+    pub edition_id: Option<str>,
+    pub edition_name: Option<str>,
+    pub edition_color: Option<str>,
+    pub release_year: Option<i32>,
+    pub casting_number: Option<str>,
+    pub product_number: Option<str>,
+    pub quantity: i32,
+    pub purchase_date: Option<str>,
+    pub purchase_price: Option<str>,
+    pub purchase_currency: str,
+    pub ownership_status: str,
+    pub location_id: Option<str>,
+    pub location_name: Option<str>,
+    pub is_favourite: bool,
+    pub archived_at: Option<str>,
+    pub primary_image_id: Option<str>,
+    pub primary_thumb_url: Option<str>,
+    pub image_count: i64,
+    pub tags: Vec<TagDto>,
+    pub created_at: str,
+    pub updated_at: str,
+}
+
+@derive(sql.Row)
+pub struct CarDetailRow {
+    pub id: str,
+    pub vehicle_model: str,
+    pub vehicle_manufacturer_id: Option<str>,
+    pub vehicle_manufacturer_name: Option<str>,
+    pub vehicle_generation: Option<str>,
+    pub vehicle_year: Option<i32>,
+    pub category_id: Option<str>,
+    pub category_name: Option<str>,
+    pub colour: Option<str>,
+    pub livery: Option<str>,
+    pub country_of_origin: Option<str>,
+    pub diecast_manufacturer_id: str,
+    pub diecast_manufacturer_name: str,
+    pub scale_id: Option<str>,
+    pub scale_label: Option<str>,
+    pub series_id: Option<str>,
+    pub series_name: Option<str>,
+    pub casting_number: Option<str>,
+    pub product_number: Option<str>,
+    pub release_year: Option<i32>,
+    pub edition_id: Option<str>,
+    pub edition_name: Option<str>,
+    pub edition_color: Option<str>,
+    pub variant: Option<str>,
+    pub material: Option<str>,
+    pub production_quantity: Option<i32>,
+    pub production_number: Option<i32>,
+    pub packaging_type: Option<str>,
+    pub quantity: i32,
+    pub purchase_date: Option<str>,
+    pub purchase_price: Option<str>,
+    pub purchase_currency: str,
+    pub purchased_from: Option<str>,
+    pub vehicle_condition: Option<str>,
+    pub packaging_condition: Option<str>,
+    pub ownership_status: str,
+    pub location_id: Option<str>,
+    pub location_name: Option<str>,
+    pub notes: Option<str>,
+    pub reference_links: str,
+    pub custom_attributes: str,
+    pub is_favourite: bool,
+    pub archived_at: Option<str>,
+    pub short_code: Option<str>,
+    pub created_at: str,
+    pub updated_at: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct CarDetailDto {
+    pub id: str,
+    pub vehicle_model: str,
+    pub vehicle_manufacturer_id: Option<str>,
+    pub vehicle_manufacturer_name: Option<str>,
+    pub vehicle_generation: Option<str>,
+    pub vehicle_year: Option<i32>,
+    pub category_id: Option<str>,
+    pub category_name: Option<str>,
+    pub colour: Option<str>,
+    pub livery: Option<str>,
+    pub country_of_origin: Option<str>,
+    pub diecast_manufacturer_id: str,
+    pub diecast_manufacturer_name: str,
+    pub scale_id: Option<str>,
+    pub scale_label: Option<str>,
+    pub series_id: Option<str>,
+    pub series_name: Option<str>,
+    pub casting_number: Option<str>,
+    pub product_number: Option<str>,
+    pub release_year: Option<i32>,
+    pub edition_id: Option<str>,
+    pub edition_name: Option<str>,
+    pub edition_color: Option<str>,
+    pub variant: Option<str>,
+    pub material: Option<str>,
+    pub production_quantity: Option<i32>,
+    pub production_number: Option<i32>,
+    pub packaging_type: Option<str>,
+    pub quantity: i32,
+    pub purchase_date: Option<str>,
+    pub purchase_price: Option<str>,
+    pub purchase_currency: str,
+    pub purchased_from: Option<str>,
+    pub vehicle_condition: Option<str>,
+    pub packaging_condition: Option<str>,
+    pub ownership_status: str,
+    pub location_id: Option<str>,
+    pub location_name: Option<str>,
+    pub notes: Option<str>,
+    pub reference_links: str,
+    pub custom_attributes: str,
+    pub is_favourite: bool,
+    pub archived_at: Option<str>,
+    pub short_code: Option<str>,
+    pub images: Vec<CarImageDto>,
+    pub tags: Vec<TagDto>,
+    pub prev_id: Option<str>,
+    pub next_id: Option<str>,
+    pub created_at: str,
+    pub updated_at: str,
+}
+
+@derive(sql.Row, std.Json, std.Eq, std.Show, Copy)
+pub struct CollectionSummaryDto {
+    pub total_entries: i64,
+    pub total_quantity: i64,
+    pub favourites_count: i64,
+    pub archived_count: i64,
+}
+
+@derive(std.Json)
+pub struct CarListResponseDto {
+    pub items: Vec<CarSummaryDto>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+    pub has_more: bool,
+    pub next_cursor: Option<str>,
+    pub summary: CollectionSummaryDto,
+}
+
+@derive(sql.Row, Copy)
+pub struct CountRow {
+    pub cnt: i64,
+}
+
+@derive(sql.Row)
+pub struct IdRow {
+    pub id: str,
+}
+
+@derive(sql.Row)
+pub struct ImageKeyRow {
+    pub storage_key: str,
+    pub thumb_key: Option<str>,
+}
+
+@derive(sql.Row)
+pub struct PrevNextRow {
+    pub prev_id: Option<str>,
+    pub next_id: Option<str>,
+}
+
+@derive(std.Json)
+pub struct CreateCarReq {
+    pub vehicle_model: str,
+    pub diecast_manufacturer_id: str,
+    pub vehicle_manufacturer_id: Option<str> = .None,
+    pub vehicle_generation: Option<str> = .None,
+    pub vehicle_year: Option<i32> = .None,
+    pub category_id: Option<str> = .None,
+    pub colour: Option<str> = .None,
+    pub livery: Option<str> = .None,
+    pub country_of_origin: Option<str> = .None,
+    pub scale_id: Option<str> = .None,
+    pub series_id: Option<str> = .None,
+    pub casting_number: Option<str> = .None,
+    pub product_number: Option<str> = .None,
+    pub release_year: Option<i32> = .None,
+    pub edition_id: Option<str> = .None,
+    pub variant: Option<str> = .None,
+    pub material: Option<str> = .None,
+    pub production_quantity: Option<i32> = .None,
+    pub production_number: Option<i32> = .None,
+    pub packaging_type: Option<str> = .None,
+    pub quantity: Option<i32> = .None,
+    pub purchase_date: Option<str> = .None,
+    pub purchase_price: Option<str> = .None,
+    pub purchase_currency: Option<str> = .None,
+    pub purchased_from: Option<str> = .None,
+    pub vehicle_condition: Option<str> = .None,
+    pub packaging_condition: Option<str> = .None,
+    pub ownership_status: Option<str> = .None,
+    pub location_id: Option<str> = .None,
+    pub notes: Option<str> = .None,
+    pub reference_links: Option<str> = .None,
+    pub custom_attributes: Option<str> = .None,
+    pub is_favourite: Option<bool> = .None,
+    pub tag_ids: Option<Vec<str>> = .None,
+}
+
+@derive(std.Json)
+pub struct UpdateCarReq {
+    pub vehicle_model: Option<str> = .None,
+    pub diecast_manufacturer_id: Option<str> = .None,
+    pub vehicle_manufacturer_id: Option<str> = .None,
+    pub vehicle_generation: Option<str> = .None,
+    pub vehicle_year: Option<i32> = .None,
+    pub category_id: Option<str> = .None,
+    pub colour: Option<str> = .None,
+    pub livery: Option<str> = .None,
+    pub country_of_origin: Option<str> = .None,
+    pub scale_id: Option<str> = .None,
+    pub series_id: Option<str> = .None,
+    pub casting_number: Option<str> = .None,
+    pub product_number: Option<str> = .None,
+    pub release_year: Option<i32> = .None,
+    pub edition_id: Option<str> = .None,
+    pub variant: Option<str> = .None,
+    pub material: Option<str> = .None,
+    pub production_quantity: Option<i32> = .None,
+    pub production_number: Option<i32> = .None,
+    pub packaging_type: Option<str> = .None,
+    pub quantity: Option<i32> = .None,
+    pub purchase_date: Option<str> = .None,
+    pub purchase_price: Option<str> = .None,
+    pub purchase_currency: Option<str> = .None,
+    pub purchased_from: Option<str> = .None,
+    pub vehicle_condition: Option<str> = .None,
+    pub packaging_condition: Option<str> = .None,
+    pub ownership_status: Option<str> = .None,
+    pub location_id: Option<str> = .None,
+    pub notes: Option<str> = .None,
+    pub reference_links: Option<str> = .None,
+    pub custom_attributes: Option<str> = .None,
+    pub is_favourite: Option<bool> = .None,
+    pub tag_ids: Option<Vec<str>> = .None,
+}
+
+@derive(std.Json, Copy)
+pub struct FavouriteReq {
+    pub is_favourite: bool,
+}
+
+@derive(std.Json, Copy)
+pub struct UpdateImageReq {
+    pub is_primary: Option<bool> = .None,
+    pub sort_order: Option<i32> = .None,
+}
+
+@derive(std.Json)
+pub struct ReorderImagesReq {
+    pub image_ids: Vec<str>,
+}
+
+pub struct CarFilterParams {
+    pub q: Option<str>,
+    pub vehicle_manufacturer_id: Option<str>,
+    pub diecast_manufacturer_id: Option<str>,
+    pub scale_id: Option<str>,
+    pub series_id: Option<str>,
+    pub edition_id: Option<str>,
+    pub category_id: Option<str>,
+    pub location_id: Option<str>,
+    pub include_location_descendants: bool,
+    pub unassigned: bool,
+    pub tag_id: Option<str>,
+    pub colour: Option<str>,
+    pub vehicle_condition: Option<str>,
+    pub packaging_condition: Option<str>,
+    pub ownership_status: Option<str>,
+    pub release_year: Option<i64>,
+    pub purchase_date_from: Option<str>,
+    pub purchase_date_to: Option<str>,
+    pub is_favourite: Option<bool>,
+    pub include_archived: bool,
+    pub archived_only: bool,
+    pub has_images: Option<bool>,
+    pub sort: str,
+    pub limit: i64,
+    pub offset: i64,
+}

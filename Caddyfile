@@ -1,0 +1,43 @@
+# Castline — Caddy Reverse Proxy Configuration
+# Terminates TLS, strips untrusted client identity headers at the trust boundary,
+# enforces external forward_auth (e.g. Authelia), proxies /api/* to Blood API,
+# and serves the compiled React SPA.
+
+{$CASTLINE_DOMAIN:localhost} {
+	encode zstd gzip
+
+	# Always strip client-supplied identity headers before auth verification.
+	request_header -Remote-User
+	request_header -Remote-Email
+	request_header -Remote-Name
+	request_header -Remote-Groups
+	request_header -X-Auth-User
+	request_header -X-Proxy-Secret
+
+	# Container health check endpoint (no sensitive data)
+	handle /api/health {
+		reverse_proxy api:8090
+	}
+
+	# All API routes (including authenticated photo/thumbnail downloads)
+	handle /api/* {
+		forward_auth {$AUTH_PROXY_URL:authelia:9091} {
+			uri /api/authz/forward-auth
+			copy_headers Remote-User Remote-Email Remote-Name Remote-Groups
+		}
+		reverse_proxy api:8090 {
+			header_up X-Proxy-Secret {$AUTH_PROXY_SECRET}
+		}
+	}
+
+	# Compiled SPA frontend (protected by external auth)
+	handle {
+		forward_auth {$AUTH_PROXY_URL:authelia:9091} {
+			uri /api/authz/forward-auth
+			copy_headers Remote-User
+		}
+		root * /srv/web
+		try_files {path} /index.html
+		file_server
+	}
+}

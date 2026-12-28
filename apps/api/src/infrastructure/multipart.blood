@@ -1,0 +1,174 @@
+namespace castline_api
+
+// Bounds-checked RFC 7578 multipart/form-data parser.
+
+pub struct MultipartPart {
+    pub name: str,
+    pub filename: Option<str>,
+    pub content_type: Option<str>,
+    pub data: Vec<u8>,
+}
+
+@derive(Copy)
+pub enum MultipartError {
+    MissingBoundary,
+    InvalidBoundary,
+    Malformed,
+    TooManyParts,
+}
+
+impl std.Show for MultipartError {
+    fn show(e: MultipartError, mut s: str) {
+        match e {
+            .MissingBoundary => s.push("missing multipart boundary"),
+            .InvalidBoundary => s.push("invalid multipart boundary"),
+            .Malformed => s.push("malformed multipart body"),
+            .TooManyParts => s.push("too many multipart parts"),
+        }
+    }
+}
+
+pub fn extract_boundary(content_type: str) -> str fails { MultipartError } {
+    let parts = content_type.split(";")
+    let .Some(first) = parts.get_view(0) else { fail .MissingBoundary }
+    if !first.trim().eq_ignore_ascii_case("multipart/form-data") {
+        fail .MissingBoundary
+    }
+    for i in 1..parts.len() {
+        let .Some(seg) = parts.get_view(i) else { continue }
+        let param = seg.trim()
+        if param.len() > 9 && param[0..9].eq_ignore_ascii_case("boundary=") {
+            let raw = param[9..param.len()].trim()
+            let val = if raw.len() >= 2 && raw.starts_with("\"") && raw.ends_with("\"") {
+                raw[1..raw.len() - 1].clone()
+            } else {
+                raw.clone()
+            }
+            if val.is_empty() || val.len() > 70 {
+                fail .InvalidBoundary
+            }
+            return val
+        }
+    }
+    fail .MissingBoundary
+}
+
+fn find_bytes(haystack: [u8], needle: [u8], from: u64) -> Option<u64> {
+    if needle.is_empty() || from > haystack.len() {
+        return .None
+    }
+    if needle.len() > haystack.len() - from {
+        return .None
+    }
+    let limit = haystack.len() - needle.len()
+    let i = from
+    while i <= limit {
+        let matched = true
+        let j: u64 = 0
+        while j < needle.len() {
+            if haystack[i + j] != needle[j] {
+                matched = false
+                break
+            }
+            j += 1
+        }
+        if matched {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+fn copy_slice(src: [u8], start: u64, end: u64) -> Vec<u8> {
+    if end <= start || end > src.len() {
+        return []
+    }
+    let out = Vec.with_capacity<u8>(end - start)
+    let i = start
+    while i < end {
+        out.push(src[i])
+        i += 1
+    }
+    out
+}
+
+fn extract_quoted_param(header_val: str, key: str) -> Option<str> {
+    let prefix = "${key}=\""
+    let parts = header_val.split(";")
+    for i in 0..parts.len() {
+        let .Some(seg) = parts.get_view(i) else { continue }
+        let p = seg.trim()
+        if p.len() >= prefix.len() && p[0..prefix.len()].eq_ignore_ascii_case(prefix) {
+            let rest = p[prefix.len()..p.len()]
+            let end_q = rest.find("\"") catch { std.NotFound { .. } => return .None }
+            return .Some(rest[0..end_q].clone())
+        }
+    }
+    .None
+}
+
+pub fn parse_multipart(body: [u8], content_type: str, max_parts: u64) -> Vec<MultipartPart> fails { MultipartError } {
+    let boundary = extract_boundary(content_type)?
+    let dash_boundary = std.bytes.of_str("--${boundary}")
+    let crlf_boundary = std.bytes.of_str("\r\n--${boundary}")
+    let crlfcrlf = std.bytes.of_str("\r\n\r\n")
+
+    let first = find_bytes(body, dash_boundary.view_of(), 0) ?? fail .Malformed
+    let pos = first + dash_boundary.len()
+
+    let out: Vec<MultipartPart> = []
+    loop {
+        if pos + 2 > body.len() {
+            fail .Malformed
+        }
+        if body[pos] == '-' && body[pos + 1] == '-' {
+            break
+        }
+        if body[pos] != '\r' || body[pos + 1] != '\n' {
+            fail .Malformed
+        }
+        let header_start = pos + 2
+        let header_end = find_bytes(body, crlfcrlf.view_of(), header_start) ?? fail .Malformed
+        let header_bytes = copy_slice(body, header_start, header_end)
+        let header_text = std.text.from_utf8(header_bytes) catch { std.Malformed { .. } => fail .Malformed }
+
+        let data_start = header_end + 4
+        let next_b = find_bytes(body, crlf_boundary.view_of(), data_start) ?? fail .Malformed
+        let data = copy_slice(body, data_start, next_b)
+
+        if out.len() >= max_parts {
+            fail .TooManyParts
+        }
+
+        let part_name: Option<str> = .None
+        let part_filename: Option<str> = .None
+        let part_ct: Option<str> = .None
+        let lines = header_text.split("\r\n")
+        for li in 0..lines.len() {
+            let .Some(line) = lines.get_view(li) else { continue }
+            let colon = line.find(":") catch { std.NotFound { .. } => continue }
+            let hname = line[0..colon].trim()
+            let hval = line[colon + 1..line.len()].trim()
+            if hname.eq_ignore_ascii_case("content-disposition") {
+                part_name = extract_quoted_param(hval, "name")
+                part_filename = extract_quoted_param(hval, "filename")
+            } else if hname.eq_ignore_ascii_case("content-type") {
+                if !hval.is_empty() {
+                    part_ct = .Some(hval.clone())
+                }
+            }
+        }
+
+        let .Some(name) = part_name else { fail .Malformed }
+        out.push(MultipartPart {
+            name: name,
+            filename: part_filename,
+            content_type: part_ct,
+            data: data,
+        })
+
+        pos = next_b + crlf_boundary.len()
+    }
+    out
+}

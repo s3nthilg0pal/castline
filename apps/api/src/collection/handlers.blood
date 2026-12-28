@@ -1,0 +1,233 @@
+namespace castline_api
+
+// HTTP handlers for collection CRUD, search, filtering, sorting, duplicates, favourite, archive, restore, delete.
+
+pub fn handle_list_cars(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let q_str = decode_query_string(req, req_id) catch { res => return res }
+    let filters = parse_filter_params(q_str) catch {
+        err => return json_error(400, "invalid_query", err.message, req_id),
+    }
+    let res = list_cars_query(filters) catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, res)
+}
+
+pub fn handle_find_duplicates(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let q_str = decode_query_string(req, req_id) catch { res => return res }
+    let .Some(model) = query_param(q_str, "vehicle_model") else {
+        return json_error(400, "invalid_query", "vehicle_model is required", req_id)
+    }
+    let .Some(dm_id) = query_param(q_str, "diecast_manufacturer_id") else {
+        return json_error(400, "invalid_query", "diecast_manufacturer_id is required", req_id)
+    }
+    if !is_valid_uuid(dm_id) {
+        return json_error(400, "invalid_id", "diecast_manufacturer_id must be a valid UUID", req_id)
+    }
+    let ex = query_param(q_str, "exclude_id")
+    if ex is .Some(eid) {
+        if !is_valid_uuid(eid) {
+            return json_error(400, "invalid_id", "exclude_id must be a valid UUID", req_id)
+        }
+    }
+    let casting = query_param(q_str, "casting_number")
+    let dups = find_duplicate_cars(model, dm_id, casting, ex) catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, dups)
+}
+
+pub fn handle_get_car(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "car id must be a valid UUID", req_id)
+    }
+    let found = load_car_detail(id) catch { err => return map_sql_error(err, req_id) }
+    match found {
+        .Some(car) => http.Response.json(200, car),
+        .None => json_error(404, "not_found", "car not found", req_id),
+    }
+}
+
+pub fn handle_create_car(req: http.Request, req_id: str) -> http.Response needs { sql.Db, std.sys.Random } {
+    let body = decode_json_body<CreateCarReq>(req, req_id) catch { res => return res }
+    let data = validate_create_car(body) catch {
+        err => return json_error(422, "validation_error", err.message, req_id),
+    }
+    validate_custom_attributes_json(data.custom_attributes) catch {
+        ValidationError { message } => return json_error(422, "validation_error", message, req_id),
+        sql_err => return map_sql_error(sql_err, req_id),
+    }
+    let sc_raw = generate_short_code("CAR")
+    let sc_opt: Option<str> = if sc_raw.is_empty() { .None } else { .Some(sc_raw) }
+    let created = sql.tx_write<Option<CarDetailDto>>() { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let new_id = insert_car(data, sc_opt)?
+            load_car_detail(new_id)?
+        }
+    } catch { err => return map_sql_error(err, req_id) }
+    match created {
+        .Some(car) => http.Response.json(201, car),
+        .None => json_error(500, "internal_error", "created car could not be loaded", req_id),
+    }
+}
+
+pub fn handle_update_car(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "car id must be a valid UUID", req_id)
+    }
+    let body = decode_json_body<UpdateCarReq>(req, req_id) catch { res => return res }
+    let existing = get_car_row(id) catch { err => return map_sql_error(err, req_id) }
+    let .Some(row) = existing else {
+        return json_error(404, "not_found", "car not found", req_id)
+    }
+    let merged = merge_update_car(row, body) catch {
+        err => return json_error(422, "validation_error", err.message, req_id),
+    }
+    validate_custom_attributes_json(merged.custom_attributes) catch {
+        ValidationError { message } => return json_error(422, "validation_error", message, req_id),
+        sql_err => return map_sql_error(sql_err, req_id),
+    }
+    let updated = sql.tx_write<Option<CarDetailDto>>() { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            update_car_row(id, merged)?
+            load_car_detail(id)?
+        }
+    } catch { err => return map_sql_error(err, req_id) }
+    match updated {
+        .Some(car) => http.Response.json(200, car),
+        .None => json_error(404, "not_found", "car not found", req_id),
+    }
+}
+
+pub fn handle_duplicate_car(req: http.Request, req_id: str) -> http.Response needs { sql.Db, std.sys.Random } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "car id must be a valid UUID", req_id)
+    }
+    let sc_raw = generate_short_code("CAR")
+    let sc_opt: Option<str> = if sc_raw.is_empty() { .None } else { .Some(sc_raw) }
+    let created = sql.tx_write<Option<CarDetailDto>>() { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let new_row = sql"""
+INSERT INTO cars (
+    vehicle_model, diecast_manufacturer_id, vehicle_manufacturer_id, vehicle_generation,
+    vehicle_year, category_id, colour, livery, country_of_origin,
+    scale_id, series_id, casting_number, product_number, release_year,
+    edition_id, variant, material, production_quantity, production_number,
+    packaging_type, quantity, purchase_date, purchase_price, purchase_currency,
+    purchased_from, vehicle_condition, packaging_condition, ownership_status,
+    location_id, notes, reference_links, custom_attributes, is_favourite, short_code
+)
+SELECT
+    vehicle_model, diecast_manufacturer_id, vehicle_manufacturer_id, vehicle_generation,
+    vehicle_year, category_id, colour, livery, country_of_origin,
+    scale_id, series_id, casting_number, product_number, release_year,
+    edition_id, variant, material, production_quantity, production_number,
+    packaging_type, quantity, purchase_date, purchase_price, purchase_currency,
+    purchased_from, vehicle_condition, packaging_condition, 'owned',
+    location_id, notes, reference_links, custom_attributes, FALSE, $sc_opt
+FROM cars
+WHERE id = CAST($id AS uuid)
+RETURNING id::text AS id
+""".returning_opt<IdRow>()?
+            let .Some(nr) = new_row else { return .None }
+            let nid = nr.id
+            let _ = sql"""
+INSERT INTO car_tags (car_id, tag_id)
+SELECT CAST($nid AS uuid), tag_id
+FROM car_tags
+WHERE car_id = CAST($id AS uuid)
+ON CONFLICT DO NOTHING
+""".exec()?
+            load_car_detail(nid)?
+        }
+    } catch { err => return map_sql_error(err, req_id) }
+    match created {
+        .Some(car) => http.Response.json(201, car),
+        .None => json_error(404, "not_found", "car not found", req_id),
+    }
+}
+
+pub fn handle_set_favourite(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "car id must be a valid UUID", req_id)
+    }
+    let body = decode_json_body<FavouriteReq>(req, req_id) catch { res => return res }
+    let fav = body.is_favourite
+    let affected = sql"UPDATE cars SET is_favourite = $fav WHERE id = CAST($id AS uuid)".exec() catch {
+        err => return map_sql_error(err, req_id),
+    }
+    if affected == 0 {
+        return json_error(404, "not_found", "car not found", req_id)
+    }
+    let found = load_car_detail(id) catch { err => return map_sql_error(err, req_id) }
+    match found {
+        .Some(car) => http.Response.json(200, car),
+        .None => json_error(404, "not_found", "car not found", req_id),
+    }
+}
+
+pub fn handle_archive_car(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "car id must be a valid UUID", req_id)
+    }
+    let affected = sql"UPDATE cars SET archived_at = now(), ownership_status = 'archived' WHERE id = CAST($id AS uuid)".exec() catch {
+        err => return map_sql_error(err, req_id),
+    }
+    if affected == 0 {
+        return json_error(404, "not_found", "car not found", req_id)
+    }
+    let found = load_car_detail(id) catch { err => return map_sql_error(err, req_id) }
+    match found {
+        .Some(car) => http.Response.json(200, car),
+        .None => json_error(404, "not_found", "car not found", req_id),
+    }
+}
+
+pub fn handle_restore_car(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "car id must be a valid UUID", req_id)
+    }
+    let affected = sql"UPDATE cars SET archived_at = NULL, ownership_status = 'owned' WHERE id = CAST($id AS uuid)".exec() catch {
+        err => return map_sql_error(err, req_id),
+    }
+    if affected == 0 {
+        return json_error(404, "not_found", "car not found", req_id)
+    }
+    let found = load_car_detail(id) catch { err => return map_sql_error(err, req_id) }
+    match found {
+        .Some(car) => http.Response.json(200, car),
+        .None => json_error(404, "not_found", "car not found", req_id),
+    }
+}
+
+pub fn handle_delete_car(req: http.Request, cfg: AppConfig, req_id: str) -> http.Response needs { sql.Db, std.sys.Fs, std.sys.Stdio } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "car id must be a valid UUID", req_id)
+    }
+    let keys_opt = sql.tx_write<Option<Vec<ImageKeyRow>>>() { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let exists = sql"SELECT id::text AS id FROM cars WHERE id = CAST($id AS uuid)".query_opt<IdRow>()?
+            if exists.is_none() {
+                return .None
+            }
+            let keys = sql"SELECT storage_key, thumb_key FROM car_images WHERE car_id = CAST($id AS uuid)".query_as<ImageKeyRow>()?
+            let _ = sql"DELETE FROM cars WHERE id = CAST($id AS uuid)".exec()?
+            .Some(keys)
+        }
+    } catch { err => return map_sql_error(err, req_id) }
+
+    let .Some(keys) = keys_opt else {
+        return json_error(404, "not_found", "car not found", req_id)
+    }
+    for i in 0..keys.len() {
+        let .Some(k) = keys.get_view(i) else { continue }
+        remove_car_media_file(cfg.data_dir, "originals", k.storage_key)
+        if k.thumb_key is .Some(tk) {
+            remove_car_media_file(cfg.data_dir, "thumbnails", tk)
+        }
+    }
+    http.Response.no_content()
+}

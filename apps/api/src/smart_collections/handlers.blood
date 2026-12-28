@@ -1,0 +1,120 @@
+namespace castline_api
+
+// CRUD handlers for dynamic smart collections (saved structured filter JSON).
+
+pub fn is_valid_json_object_str(raw: str) -> bool {
+    let parsed = std.json.decode<std.json.Value>(raw.trim()) catch {
+        std.json.Bad { .. } => return false,
+    }
+    parsed is .Object { .. }
+}
+
+pub fn handle_list_smart_collections(req_id: str) -> http.Response needs { sql.Db } {
+    let rows = sql"""
+SELECT id::text AS id, name, description, filters::text AS filters,
+       is_favourite, created_at::text AS created_at, updated_at::text AS updated_at
+FROM smart_collections
+ORDER BY is_favourite DESC, lower(name) ASC
+""".query_as<SmartCollectionDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, rows)
+}
+
+pub fn handle_get_smart_collection(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "smart collection id must be a valid UUID", req_id)
+    }
+    let found = sql"""
+SELECT id::text AS id, name, description, filters::text AS filters,
+       is_favourite, created_at::text AS created_at, updated_at::text AS updated_at
+FROM smart_collections
+WHERE id = CAST($id AS uuid)
+""".query_opt<SmartCollectionDto>() catch { err => return map_sql_error(err, req_id) }
+    match found {
+        .Some(sc) => http.Response.json(200, sc),
+        .None => json_error(404, "not_found", "smart collection not found", req_id),
+    }
+}
+
+pub fn handle_create_smart_collection(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let body = decode_json_body<CreateSmartCollectionReq>(req, req_id) catch { res => return res }
+    let name = body.name.trim()
+    if name.is_empty() {
+        return json_error(422, "validation_error", "name is required", req_id)
+    }
+    let filters = body.filters.trim()
+    if !is_valid_json_object_str(filters) {
+        return json_error(422, "validation_error", "filters must be a valid JSON object string", req_id)
+    }
+    let descr = clean_opt_str(body.description)
+    let fav = body.is_favourite ?? false
+
+    let created = sql"""
+INSERT INTO smart_collections (name, description, filters, is_favourite)
+VALUES ($name, $descr, CAST($filters AS jsonb), $fav)
+RETURNING id::text AS id, name, description, filters::text AS filters,
+          is_favourite, created_at::text AS created_at, updated_at::text AS updated_at
+""".returning_one<SmartCollectionDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(201, created)
+}
+
+pub fn handle_update_smart_collection(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "smart collection id must be a valid UUID", req_id)
+    }
+    let body = decode_json_body<UpdateSmartCollectionReq>(req, req_id) catch { res => return res }
+    let existing_opt = sql"""
+SELECT id::text AS id, name, description, filters::text AS filters,
+       is_favourite, created_at::text AS created_at, updated_at::text AS updated_at
+FROM smart_collections
+WHERE id = CAST($id AS uuid)
+""".query_opt<SmartCollectionDto>() catch { err => return map_sql_error(err, req_id) }
+    let .Some(ex) = existing_opt else {
+        return json_error(404, "not_found", "smart collection not found", req_id)
+    }
+
+    let name = match body.name {
+        .Some(n) => {
+            let t = n.trim()
+            if t.is_empty() { return json_error(422, "validation_error", "name cannot be empty", req_id) }
+            t
+        },
+        .None => ex.name.clone(),
+    }
+    let descr = if body.description.is_some() { clean_opt_str(body.description) } else { ex.description.clone() }
+    let filters = match body.filters {
+        .Some(f) => {
+            let t = f.trim()
+            if !is_valid_json_object_str(t) {
+                return json_error(422, "validation_error", "filters must be a valid JSON object string", req_id)
+            }
+            t
+        },
+        .None => ex.filters.clone(),
+    }
+    let fav = body.is_favourite ?? ex.is_favourite
+
+    let updated = sql"""
+UPDATE smart_collections
+SET name = $name, description = $descr, filters = CAST($filters AS jsonb), is_favourite = $fav
+WHERE id = CAST($id AS uuid)
+RETURNING id::text AS id, name, description, filters::text AS filters,
+          is_favourite, created_at::text AS created_at, updated_at::text AS updated_at
+""".returning_one<SmartCollectionDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, updated)
+}
+
+pub fn handle_delete_smart_collection(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "smart collection id must be a valid UUID", req_id)
+    }
+    let affected = sql"DELETE FROM smart_collections WHERE id = CAST($id AS uuid)".exec() catch {
+        err => return map_sql_error(err, req_id),
+    }
+    if affected == 0 {
+        return json_error(404, "not_found", "smart collection not found", req_id)
+    }
+    http.Response.no_content()
+}

@@ -1,0 +1,31 @@
+namespace castline_api
+
+// External authentication proxy header enforcement.
+// Caddy strips untrusted client identity headers and sets Remote-User after forward_auth.
+
+pub struct AuthError {
+    pub message: str,
+}
+
+impl std.Show for AuthError {
+    fn show(e: AuthError, mut s: str) { s.push(e.message) }
+}
+
+pub fn authenticate(req: http.Request, cfg: AppConfig) -> str fails { AuthError } {
+    if !cfg.require_auth {
+        let dev_user = req.header(cfg.auth_user_header) ?? req.header("X-Auth-User") ?? "dev-user"
+        let trimmed = dev_user.trim()
+        return if trimmed.is_empty() { "dev-user" } else { trimmed.clone() }
+    }
+    if !cfg.auth_proxy_secret.is_empty() {
+        let got = req.header("X-Proxy-Secret") ?? ""
+        if got != cfg.auth_proxy_secret {
+            fail AuthError { message: "invalid proxy secret" }
+        }
+    }
+    let user = req.header(cfg.auth_user_header) ?? req.header("X-Auth-User") ?? ""
+    if user.trim().is_empty() {
+        fail AuthError { message: "missing authenticated user header" }
+    }
+    user.trim().clone()
+}

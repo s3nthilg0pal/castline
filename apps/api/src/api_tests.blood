@@ -1,0 +1,337 @@
+namespace castline_api
+
+// Unit and loopback tests for Castline Phase 1 Blood API.
+
+test "validators accept valid inputs and reject invalid ones" {
+    assert is_valid_uuid("01a2bb25-c313-7bf1-9aca-ee5eb6483601")
+    assert !is_valid_uuid("not-a-uuid")
+    assert !is_valid_uuid("../../etc/passwd")
+
+    assert is_valid_iso_date("2026-12-28")
+    assert !is_valid_iso_date("28-12-2026")
+    assert !is_valid_iso_date("2026-1-1")
+
+    assert is_valid_currency("NZD")
+    assert is_valid_currency("USD")
+    assert !is_valid_currency("nzd")
+    assert !is_valid_currency("NZ")
+
+    assert is_valid_numeric_str("0")
+    assert is_valid_numeric_str("28.50")
+    assert is_valid_numeric_str("1234.5")
+    assert !is_valid_numeric_str("-5.00")
+    assert !is_valid_numeric_str("12.345")
+    assert !is_valid_numeric_str("abc")
+
+    assert is_valid_ownership_status("owned")
+    assert is_valid_ownership_status("archived")
+    assert !is_valid_ownership_status("wishlist")
+
+    assert slugify("Super Treasure Hunt") == "super-treasure-hunt"
+    assert slugify("1:64 Special!!") == "1-64-special"
+}
+
+test "CreateCarReq and UpdateCarReq decode with omitted optional fields" {
+    let minimal = r#"{"vehicle_model":"911 GT3 RS","diecast_manufacturer_id":"01a2bb25-c313-7bf1-9aca-ee5eb6483601"}"#
+    let req = std.json.decode<CreateCarReq>(minimal)?
+    assert req.vehicle_model == "911 GT3 RS"
+    assert req.vehicle_manufacturer_id.is_none()
+    assert req.quantity.is_none()
+    assert req.tag_ids.is_none()
+
+    let data = validate_create_car(req)?
+    assert data.quantity == 1i64
+    assert data.purchase_currency == "NZD"
+    assert data.ownership_status == "owned"
+    assert data.reference_links == "[]"
+    assert data.custom_attributes == "{}"
+
+    let patch_json = r#"{"colour":"Guards Red","is_favourite":true}"#
+    let patch = std.json.decode<UpdateCarReq>(patch_json)?
+    assert patch.colour == .Some("Guards Red")
+    assert patch.is_favourite == .Some(true)
+    assert patch.vehicle_model.is_none()
+}
+
+test "validate_create_car rejects missing required fields and invalid ranges" {
+    let bad_year = CreateCarReq {
+        vehicle_model: "F40",
+        diecast_manufacturer_id: "01a2bb25-c313-7bf1-9aca-ee5eb6483601",
+        vehicle_year: .Some(1700i32),
+    }
+    let r1 = try validate_create_car(bad_year)
+    assert r1.is_err()
+
+    let bad_price = CreateCarReq {
+        vehicle_model: "F40",
+        diecast_manufacturer_id: "01a2bb25-c313-7bf1-9aca-ee5eb6483601",
+        purchase_price: .Some("-10.00"),
+    }
+    let r2 = try validate_create_car(bad_price)
+    assert r2.is_err()
+
+    let bad_curr = CreateCarReq {
+        vehicle_model: "F40",
+        diecast_manufacturer_id: "01a2bb25-c313-7bf1-9aca-ee5eb6483601",
+        purchase_currency: .Some("nzd"),
+    }
+    let r3 = try validate_create_car(bad_curr)
+    assert r3.is_err()
+}
+
+test "filter parameter parser validates bounds and booleans" {
+    let f = parse_filter_params("q=skyline&is_favourite=true&limit=24&offset=48&sort=model_asc")?
+    assert f.q == .Some("skyline")
+    assert f.is_favourite == .Some(true)
+    assert f.limit == 24i64
+    assert f.offset == 48i64
+    assert f.sort == "model_asc"
+    assert !f.include_archived
+
+    let bad_lim = try parse_filter_params("limit=500")
+    assert bad_lim.is_err()
+
+    let bad_uuid = try parse_filter_params("diecast_manufacturer_id=nope")
+    assert bad_uuid.is_err()
+}
+
+test "multipart parser and image thumbnailing work cleanly" {
+    let body_str = "--CLB\r\nContent-Disposition: form-data; name=\"is_primary\"\r\n\r\ntrue\r\n--CLB\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\nBYTES\r\n--CLB--\r\n"
+    let parts = parse_multipart(std.bytes.of_str(body_str).view_of(), "multipart/form-data; boundary=CLB", 8)?
+    assert parts.len() == 2
+    assert parts[0].name == "is_primary"
+    assert parts[1].name == "file"
+
+    let w: u32 = 80
+    let h: u32 = 40
+    let src = image.Image { w: w, h: h, pixels: Vec.filled<u8>((w * h * 4).to_u64(), 200u8) }
+    let png = image.png_encode(src)?
+    let info = validate_and_inspect(png.view_of(), 1_048_576u64)?
+    assert info.mime_type == "image/png"
+    let thumb = generate_thumbnail_jpeg(png.view_of(), 40u32)?
+    let hdr = image.inspect(thumb.view_of(), image.Caps.default())?
+    assert hdr.format == .Jpeg
+    assert hdr.w == 40u32
+    assert hdr.h == 20u32
+}
+
+test "storage key validator blocks traversal and MemFs roundtrips car media" {
+    assert !is_safe_storage_key("../x.jpg")
+    assert !is_safe_storage_key("sub/x.jpg")
+    assert is_safe_storage_key("deadbeef_thumb.jpg")
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let orig = std.bytes.of_str("orig")
+        let thumb = std.bytes.of_str("thumb")
+        save_car_media_pair("/data", "abc.png", "abc_thumb.jpg", orig.view_of(), thumb.view_of())?
+        let got = read_car_media_file("/data", "thumbnails", "abc_thumb.jpg", 1024u64)?
+        assert std.text.from_utf8(got)? == "thumb"
+    }
+}
+
+test "loopback HTTP enforces auth proxy header and validates bad UUIDs" {
+    let cfg = AppConfig {
+        host_addr: http.LOOPBACK,
+        port: 0u16,
+        database_url: "",
+        data_dir: "/data",
+        max_upload_bytes: 1_048_576u64,
+        auth_user_header: "Remote-User",
+        auth_proxy_secret: "tok",
+        require_auth: true,
+        ai_base_url: "",
+        ai_api_key: "",
+        ai_model: "gpt-4.1-mini",
+        ai_timeout_ms: 45_000u64,
+        ai_allow_private_urls: false,
+    }
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        sql.Recorder(.Postgres),
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        CastlineApp(cfg),
+    } {
+        let unauth = http.call(.Get, "/api/me")
+        assert unauth.status == 401
+
+        let wrong_secret = http.call(.Get, "/api/me", "Remote-User: senthil\r\nX-Proxy-Secret: bad\r\n")
+        assert wrong_secret.status == 401
+
+        let ok = http.call(.Get, "/api/me", "Remote-User: senthil\r\nX-Proxy-Secret: tok\r\n")
+        assert ok.status == 200
+        assert ok.header("X-Request-Id").is_some()
+
+        let bad_id = http.call(.Get, "/api/cars/not-a-uuid", "Remote-User: senthil\r\nX-Proxy-Secret: tok\r\n")
+        assert bad_id.status == 400
+    }
+}
+
+test "custom attribute validators check keys, types, and JSONB payloads" {
+    assert is_valid_attr_key("wheel_type")
+    assert is_valid_attr_key("case_code_2026")
+    assert !is_valid_attr_key("WheelType")
+    assert !is_valid_attr_key("1bad")
+    assert !is_valid_attr_key("has-dash")
+
+    assert is_valid_attr_type("text")
+    assert is_valid_attr_type("single_select")
+    assert is_valid_attr_type("multi_select")
+    assert !is_valid_attr_type("json")
+
+    let defs: Vec<CustomAttributeDto> = [
+        CustomAttributeDto {
+            id: "01a2bb25-c313-7bf1-9aca-ee5eb6483601",
+            key: "wheel_type",
+            label: "Wheel Type",
+            value_type: "single_select",
+            options: ["Plastic", "Real Riders"],
+            is_required: false,
+            sort_order: 10i32,
+        },
+        CustomAttributeDto {
+            id: "01a2bb25-c313-7bf1-9aca-ee5eb6483602",
+            key: "opening_doors",
+            label: "Opening Doors",
+            value_type: "boolean",
+            options: [],
+            is_required: false,
+            sort_order: 20i32,
+        },
+    ]
+
+    let ok_res = try validate_custom_attributes_with_defs(r#"{"wheel_type":"Real Riders","opening_doors":true}"#, defs.view_of())
+    assert ok_res.is_ok()
+
+    let bad_opt = try validate_custom_attributes_with_defs(r#"{"wheel_type":"Chrome"}"#, defs.view_of())
+    assert bad_opt.is_err()
+
+    let bad_bool = try validate_custom_attributes_with_defs(r#"{"opening_doors":"yes"}"#, defs.view_of())
+    assert bad_bool.is_err()
+}
+
+test "bulk action and smart collection filter validators" {
+    assert is_valid_bulk_action("delete")
+    assert is_valid_bulk_action("add_tags")
+    assert is_valid_bulk_action("update_fields")
+    assert !is_valid_bulk_action("truncate")
+
+    assert is_valid_json_object_str(r#"{"diecast_manufacturer_id":"abc"}"#)
+    assert !is_valid_json_object_str(r#"[1, 2, 3]"#)
+    assert !is_valid_json_object_str("not json")
+}
+
+test "location type, bucket, and QR path helpers" {
+    assert is_valid_location_type("room")
+    assert is_valid_location_type("cabinet")
+    assert is_valid_location_type("shelf")
+    assert is_valid_location_type("drawer")
+    assert is_valid_location_type("box")
+    assert is_valid_location_type("display_case")
+    assert is_valid_location_type("custom")
+    assert !is_valid_location_type("warehouse")
+
+    assert is_safe_bucket("cars")
+    assert is_safe_bucket("locations")
+    assert !is_safe_bucket("../etc")
+
+    assert qr_url_path("car", "abc-123") == "/cars/abc-123"
+    assert qr_url_path("location", "loc-456") == "/storage/loc-456"
+
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let orig = std.bytes.of_str("loc-orig")
+        let thumb = std.bytes.of_str("loc-thumb")
+        save_media_pair("/data", "locations", "loc.png", "loc_thumb.jpg", orig.view_of(), thumb.view_of())?
+        let got = read_media_file("/data", "locations", "thumbnails", "loc_thumb.jpg", 1024u64)?
+        assert std.text.from_utf8(got)? == "loc-thumb"
+    }
+}
+
+test "AI vision helpers strip fences, build valid JSON, and handle status endpoint" {
+    let fenced = "```json\n{\"vehicle_model\":\"911 GT3 RS\",\"scale\":\"1:64\"}\n```"
+    let stripped = strip_markdown_json_fences(fenced)
+    let parsed = std.json.decode<AiRawCarExtract>(stripped)?
+    assert parsed.vehicle_model == .Some("911 GT3 RS")
+    assert parsed.scale == .Some("1:64")
+
+    let plain = "{\"vehicle_model\":\"F40\"}"
+    assert strip_markdown_json_fences(plain) == plain
+
+    let payload = build_openai_vision_payload("qwen2.5vl", "data:image/jpeg;base64,AAAA")
+    assert payload.contains("\"model\":\"qwen2.5vl\"")
+    assert payload.contains("\"data:image/jpeg;base64,AAAA\"")
+    assert payload.contains("\"response_format\"")
+
+    let disabled_cfg = AppConfig {
+        host_addr: http.LOOPBACK,
+        port: 0u16,
+        database_url: "",
+        data_dir: "/data",
+        max_upload_bytes: 1_048_576u64,
+        auth_user_header: "Remote-User",
+        auth_proxy_secret: "tok",
+        require_auth: true,
+        ai_base_url: "",
+        ai_api_key: "",
+        ai_model: "gpt-4.1-mini",
+        ai_timeout_ms: 45_000u64,
+        ai_allow_private_urls: false,
+    }
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        sql.Recorder(.Postgres),
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        CastlineApp(disabled_cfg),
+    } {
+        let st = http.call(.Get, "/api/ai/status", "Remote-User: senthil\r\nX-Proxy-Secret: tok\r\n")
+        assert st.status == 200
+        let raw = match st.body {
+            .Text(s) => s,
+            .Bytes(b) => std.text.from_utf8_slice(b.view_of())?,
+            _ => "",
+        }
+        let dto = std.json.decode<AiStatusDto>(raw)?
+        assert !dto.enabled
+        assert dto.model.is_none()
+    }
+
+    let enabled_cfg = AppConfig {
+        host_addr: http.LOOPBACK,
+        port: 0u16,
+        database_url: "",
+        data_dir: "/data",
+        max_upload_bytes: 1_048_576u64,
+        auth_user_header: "Remote-User",
+        auth_proxy_secret: "tok",
+        require_auth: true,
+        ai_base_url: "https://ai.example/v1",
+        ai_api_key: "sk-test",
+        ai_model: "gpt-4.1-mini",
+        ai_timeout_ms: 45_000u64,
+        ai_allow_private_urls: false,
+    }
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        sql.Recorder(.Postgres),
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        CastlineApp(enabled_cfg),
+    } {
+        let st = http.call(.Get, "/api/ai/status", "Remote-User: senthil\r\nX-Proxy-Secret: tok\r\n")
+        assert st.status == 200
+        let raw = match st.body {
+            .Text(s) => s,
+            .Bytes(b) => std.text.from_utf8_slice(b.view_of())?,
+            _ => "",
+        }
+        let dto = std.json.decode<AiStatusDto>(raw)?
+        assert dto.enabled
+        assert dto.model == .Some("gpt-4.1-mini")
+    }
+}

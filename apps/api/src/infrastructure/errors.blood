@@ -1,0 +1,50 @@
+namespace castline_api
+
+// Unified JSON error envelope and SQL error mapping.
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ErrorDetail {
+    pub code: str,
+    pub message: str,
+    pub request_id: str,
+    pub details: Option<str> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ErrorBody {
+    pub error: ErrorDetail,
+}
+
+pub fn json_error(status: u16, code: str, message: str, request_id: str) -> http.Response {
+    http.Response.json(status, ErrorBody {
+        error: ErrorDetail {
+            code: code.clone(),
+            message: message.clone(),
+            request_id: request_id.clone(),
+            details: .None,
+        },
+    })
+}
+
+pub fn json_error_detail(status: u16, code: str, message: str, request_id: str, details: str) -> http.Response {
+    http.Response.json(status, ErrorBody {
+        error: ErrorDetail {
+            code: code.clone(),
+            message: message.clone(),
+            request_id: request_id.clone(),
+            details: .Some(details.clone()),
+        },
+    })
+}
+
+pub fn map_sql_error(err: sql.Error, req_id: str) -> http.Response {
+    match err {
+        .UniqueViolation { .. } => json_error(409, "conflict", "a record with this value already exists", req_id),
+        .ForeignKeyViolation { .. } => json_error_detail(400, "invalid_reference", "referenced record does not exist or is still in use", req_id, std.text.show(err)),
+        .Constraint { .. } => json_error_detail(422, "constraint_violation", "database constraint rejected this value", req_id, std.text.show(err)),
+        .NotFound => json_error(404, "not_found", "record not found", req_id),
+        .Timeout => json_error(503, "db_timeout", "database request timed out", req_id),
+        .Busy => json_error(503, "db_busy", "database connection pool is busy", req_id),
+        _ => json_error_detail(500, "db_error", "database operation failed", req_id, std.text.show(err)),
+    }
+}

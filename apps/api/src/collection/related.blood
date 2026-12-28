@@ -1,0 +1,53 @@
+namespace castline_api
+
+// Automatic related variants lookup (no manual linking required).
+
+pub fn handle_get_related_cars(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "car id must be a valid UUID", req_id)
+    }
+    let existing = get_car_row(id) catch { err => return map_sql_error(err, req_id) }
+    let .Some(target) = existing else {
+        return json_error(404, "not_found", "car not found", req_id)
+    }
+
+    let t_id = target.id
+    let t_model = target.vehicle_model
+    let t_vm_id = target.vehicle_manufacturer_id
+    let t_dm_id = target.diecast_manufacturer_id
+    let t_casting = target.casting_number
+    let t_series = target.series_id
+
+    let conds: Vec<sql.Query> = []
+    if t_casting is .Some(cn) {
+        let ct = cn.trim()
+        if !ct.is_empty() {
+            conds.push(sql"(c.casting_number IS NOT NULL AND lower(c.casting_number) = lower($ct))")
+        }
+    }
+    if t_vm_id is .Some(vm) {
+        let vm_owned = vm.clone()
+        conds.push(sql"(c.vehicle_manufacturer_id = CAST($vm_owned AS uuid) AND lower(c.vehicle_model) = lower($t_model))")
+    } else {
+        conds.push(sql"lower(c.vehicle_model) = lower($t_model)")
+    }
+    if t_series is .Some(ser) {
+        let ser_owned = ser.clone()
+        conds.push(sql"(c.diecast_manufacturer_id = CAST($t_dm_id AS uuid) AND c.series_id = CAST($ser_owned AS uuid) AND lower(c.vehicle_model) = lower($t_model))")
+    }
+
+    let or_q = sql.or_all(conds.view_of())
+    let summary_frag = sql.frag(CAR_SUMMARY_SELECT)
+    let rows = sql"""
+$summary_frag
+WHERE c.id <> CAST($t_id AS uuid)
+  AND c.archived_at IS NULL
+  AND ($or_q)
+ORDER BY c.created_at DESC, c.id DESC
+LIMIT 8
+""".query_as<CarSummaryRow>() catch { err => return map_sql_error(err, req_id) }
+
+    let out = hydrate_car_summaries(rows) catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, out)
+}

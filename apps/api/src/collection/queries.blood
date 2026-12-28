@@ -1,0 +1,627 @@
+namespace castline_api
+
+// Parameterised SQL queries for cars, search, filters, sorting, pagination, and batch tag loading.
+
+const CAR_DETAIL_SELECT: str = """
+SELECT c.id::text AS id,
+       c.vehicle_model,
+       c.vehicle_manufacturer_id::text AS vehicle_manufacturer_id,
+       vm.name AS vehicle_manufacturer_name,
+       c.vehicle_generation,
+       c.vehicle_year,
+       c.category_id::text AS category_id,
+       cat.name AS category_name,
+       c.colour,
+       c.livery,
+       c.country_of_origin,
+       c.diecast_manufacturer_id::text AS diecast_manufacturer_id,
+       dm.name AS diecast_manufacturer_name,
+       c.scale_id::text AS scale_id,
+       sc.label AS scale_label,
+       c.series_id::text AS series_id,
+       ser.name AS series_name,
+       c.casting_number,
+       c.product_number,
+       c.release_year,
+       c.edition_id::text AS edition_id,
+       ed.name AS edition_name,
+       ed.color AS edition_color,
+       c.variant,
+       c.material,
+       c.production_quantity,
+       c.production_number,
+       c.packaging_type,
+       c.quantity,
+       c.purchase_date::text AS purchase_date,
+       c.purchase_price::text AS purchase_price,
+       c.purchase_currency,
+       c.purchased_from,
+       c.vehicle_condition,
+       c.packaging_condition,
+       c.ownership_status,
+       c.location_id::text AS location_id,
+       loc.name AS location_name,
+       c.notes,
+       c.reference_links::text AS reference_links,
+       c.custom_attributes::text AS custom_attributes,
+       c.is_favourite,
+       c.archived_at::text AS archived_at,
+       c.short_code,
+       c.created_at::text AS created_at,
+       c.updated_at::text AS updated_at
+FROM cars c
+LEFT JOIN vehicle_manufacturers vm ON vm.id = c.vehicle_manufacturer_id
+INNER JOIN diecast_manufacturers dm ON dm.id = c.diecast_manufacturer_id
+LEFT JOIN categories cat ON cat.id = c.category_id
+LEFT JOIN scales sc ON sc.id = c.scale_id
+LEFT JOIN series ser ON ser.id = c.series_id
+LEFT JOIN editions ed ON ed.id = c.edition_id
+LEFT JOIN locations loc ON loc.id = c.location_id
+"""
+
+const CAR_SUMMARY_SELECT: str = """
+SELECT c.id::text AS id,
+       c.vehicle_model,
+       c.vehicle_manufacturer_id::text AS vehicle_manufacturer_id,
+       vm.name AS vehicle_manufacturer_name,
+       c.vehicle_year,
+       c.colour,
+       c.diecast_manufacturer_id::text AS diecast_manufacturer_id,
+       dm.name AS diecast_manufacturer_name,
+       c.scale_id::text AS scale_id,
+       sc.label AS scale_label,
+       c.series_id::text AS series_id,
+       ser.name AS series_name,
+       c.edition_id::text AS edition_id,
+       ed.name AS edition_name,
+       ed.color AS edition_color,
+       c.release_year,
+       c.casting_number,
+       c.product_number,
+       c.quantity,
+       c.purchase_date::text AS purchase_date,
+       c.purchase_price::text AS purchase_price,
+       c.purchase_currency,
+       c.ownership_status,
+       c.location_id::text AS location_id,
+       loc.name AS location_name,
+       c.is_favourite,
+       c.archived_at::text AS archived_at,
+       pimg.id::text AS primary_image_id,
+       coalesce(imgc.cnt, 0)::bigint AS image_count,
+       c.created_at::text AS created_at,
+       c.updated_at::text AS updated_at
+FROM cars c
+LEFT JOIN vehicle_manufacturers vm ON vm.id = c.vehicle_manufacturer_id
+INNER JOIN diecast_manufacturers dm ON dm.id = c.diecast_manufacturer_id
+LEFT JOIN scales sc ON sc.id = c.scale_id
+LEFT JOIN series ser ON ser.id = c.series_id
+LEFT JOIN editions ed ON ed.id = c.edition_id
+LEFT JOIN locations loc ON loc.id = c.location_id
+LEFT JOIN LATERAL (
+    SELECT ci.id FROM car_images ci
+    WHERE ci.car_id = c.id
+    ORDER BY ci.is_primary DESC, ci.sort_order ASC, ci.created_at ASC
+    LIMIT 1
+) pimg ON TRUE
+LEFT JOIN LATERAL (
+    SELECT count(*) AS cnt FROM car_images ci WHERE ci.car_id = c.id
+) imgc ON TRUE
+"""
+
+fn sort_sql_clause(sort: str) -> str {
+    match sort {
+        "created_asc" => "c.created_at ASC, c.id ASC",
+        "updated_desc" => "c.updated_at DESC, c.id DESC",
+        "updated_asc" => "c.updated_at ASC, c.id ASC",
+        "model_asc" => "lower(c.vehicle_model) ASC, c.id ASC",
+        "model_desc" => "lower(c.vehicle_model) DESC, c.id DESC",
+        "vehicle_mfr_asc" => "lower(coalesce(vm.name, '')) ASC, lower(c.vehicle_model) ASC, c.id ASC",
+        "vehicle_mfr_desc" => "lower(coalesce(vm.name, '')) DESC, lower(c.vehicle_model) DESC, c.id DESC",
+        "diecast_mfr_asc" => "lower(dm.name) ASC, lower(c.vehicle_model) ASC, c.id ASC",
+        "diecast_mfr_desc" => "lower(dm.name) DESC, lower(c.vehicle_model) DESC, c.id DESC",
+        "release_year_desc" => "c.release_year DESC NULLS LAST, c.id DESC",
+        "release_year_asc" => "c.release_year ASC NULLS LAST, c.id ASC",
+        "purchase_date_desc" => "c.purchase_date DESC NULLS LAST, c.id DESC",
+        "purchase_date_asc" => "c.purchase_date ASC NULLS LAST, c.id ASC",
+        "purchase_price_desc" => "c.purchase_price DESC NULLS LAST, c.id DESC",
+        "purchase_price_asc" => "c.purchase_price ASC NULLS LAST, c.id ASC",
+        _ => "c.created_at DESC, c.id DESC",
+    }
+}
+
+fn build_where_clause(f: CarFilterParams) -> sql.Query {
+    let parts: Vec<sql.Query> = []
+
+    if f.archived_only {
+        parts.push(sql.frag("c.archived_at IS NOT NULL"))
+    } else if !f.include_archived {
+        parts.push(sql.frag("c.archived_at IS NULL"))
+    }
+
+    if f.q is .Some(q_raw) {
+        let q_trim = q_raw.trim()
+        if !q_trim.is_empty() {
+            let pat = "%$q_trim%"
+            parts.push(sql"""
+(
+                c.search_document @@ websearch_to_tsquery('english', $q_trim)
+                OR c.vehicle_model ILIKE $pat
+                OR coalesce(vm.name, '') ILIKE $pat
+                OR dm.name ILIKE $pat
+                OR coalesce(c.casting_number, '') ILIKE $pat
+                OR coalesce(c.product_number, '') ILIKE $pat
+                OR coalesce(ser.name, '') ILIKE $pat
+                OR coalesce(ed.name, '') ILIKE $pat
+                OR coalesce(c.colour, '') ILIKE $pat
+                OR coalesce(c.notes, '') ILIKE $pat
+                OR EXISTS (
+                    SELECT 1 FROM car_tags qct
+                    INNER JOIN tags qt ON qt.id = qct.tag_id
+                    WHERE qct.car_id = c.id AND qt.name ILIKE $pat
+                )
+            )
+""")
+        }
+    }
+
+    if f.vehicle_manufacturer_id is .Some(v) { parts.push(sql"c.vehicle_manufacturer_id = CAST($v AS uuid)") }
+    if f.diecast_manufacturer_id is .Some(v) { parts.push(sql"c.diecast_manufacturer_id = CAST($v AS uuid)") }
+    if f.scale_id is .Some(v) { parts.push(sql"c.scale_id = CAST($v AS uuid)") }
+    if f.series_id is .Some(v) { parts.push(sql"c.series_id = CAST($v AS uuid)") }
+    if f.edition_id is .Some(v) { parts.push(sql"c.edition_id = CAST($v AS uuid)") }
+    if f.category_id is .Some(v) { parts.push(sql"c.category_id = CAST($v AS uuid)") }
+    if f.unassigned {
+        parts.push(sql.frag("c.location_id IS NULL"))
+    } else if f.location_id is .Some(v) {
+        if f.include_location_descendants {
+            parts.push(sql"""
+c.location_id IN (
+    WITH RECURSIVE sub AS (
+        SELECT id FROM locations WHERE id = CAST($v AS uuid)
+        UNION ALL
+        SELECT l.id FROM locations l INNER JOIN sub s ON l.parent_id = s.id
+    )
+    SELECT id FROM sub
+)
+""")
+        } else {
+            parts.push(sql"c.location_id = CAST($v AS uuid)")
+        }
+    }
+    if f.tag_id is .Some(v) {
+        parts.push(sql"EXISTS (SELECT 1 FROM car_tags ct WHERE ct.car_id = c.id AND ct.tag_id = CAST($v AS uuid))")
+    }
+    if f.colour is .Some(v) {
+        let pat = "%$v%"
+        parts.push(sql"c.colour ILIKE $pat")
+    }
+    if f.vehicle_condition is .Some(v) { parts.push(sql"lower(c.vehicle_condition) = lower($v)") }
+    if f.packaging_condition is .Some(v) { parts.push(sql"lower(c.packaging_condition) = lower($v)") }
+    if f.ownership_status is .Some(v) { parts.push(sql"c.ownership_status = $v") }
+    if f.release_year is .Some(v) { parts.push(sql"c.release_year = $v") }
+    if f.purchase_date_from is .Some(v) { parts.push(sql"c.purchase_date >= CAST($v AS date)") }
+    if f.purchase_date_to is .Some(v) { parts.push(sql"c.purchase_date <= CAST($v AS date)") }
+    if f.is_favourite is .Some(v) { parts.push(sql"c.is_favourite = $v") }
+    if f.has_images is .Some(want) {
+        if want {
+            parts.push(sql.frag("EXISTS (SELECT 1 FROM car_images hi WHERE hi.car_id = c.id)"))
+        } else {
+            parts.push(sql.frag("NOT EXISTS (SELECT 1 FROM car_images hi WHERE hi.car_id = c.id)"))
+        }
+    }
+
+    sql.where_all(parts.view_of())
+}
+
+pub fn hydrate_car_summaries(rows: Vec<CarSummaryRow>) -> Vec<CarSummaryDto> needs { sql.Db } fails { sql.Error } {
+    if rows.is_empty() {
+        return []
+    }
+    let id_csv = ""
+    for i in 0..rows.len() {
+        let .Some(r) = rows.get_view(i) else { continue }
+        if i > 0 { id_csv.push(",") }
+        id_csv.push(r.id)
+    }
+    let tag_rows = sql"""
+SELECT ct.car_id::text AS car_id, t.id::text AS id, t.name, t.color
+FROM car_tags ct
+INNER JOIN tags t ON t.id = ct.tag_id
+WHERE ct.car_id = ANY(string_to_array($id_csv, ',')::uuid[])
+ORDER BY lower(t.name) ASC
+""".query_as<CarTagRow>()?
+
+    let out: Vec<CarSummaryDto> = Vec.with_capacity<CarSummaryDto>(rows.len())
+    for i in 0..rows.len() {
+        let .Some(r) = rows.get_cloned(i) else { continue }
+        let tags: Vec<TagDto> = []
+        for j in 0..tag_rows.len() {
+            let .Some(tr) = tag_rows.get_view(j) else { continue }
+            if tr.car_id == r.id {
+                tags.push(TagDto {
+                    id: tr.id.clone(),
+                    name: tr.name.clone(),
+                    color: tr.color.clone(),
+                    car_count: 0i64,
+                })
+            }
+        }
+        let thumb_url: Option<str> = match r.primary_image_id {
+            .Some(pid) => .Some("/api/media/cars/$pid/thumb"),
+            .None => .None,
+        }
+        out.push(CarSummaryDto {
+            id: r.id,
+            vehicle_model: r.vehicle_model,
+            vehicle_manufacturer_id: r.vehicle_manufacturer_id,
+            vehicle_manufacturer_name: r.vehicle_manufacturer_name,
+            vehicle_year: r.vehicle_year,
+            colour: r.colour,
+            diecast_manufacturer_id: r.diecast_manufacturer_id,
+            diecast_manufacturer_name: r.diecast_manufacturer_name,
+            scale_id: r.scale_id,
+            scale_label: r.scale_label,
+            series_id: r.series_id,
+            series_name: r.series_name,
+            edition_id: r.edition_id,
+            edition_name: r.edition_name,
+            edition_color: r.edition_color,
+            release_year: r.release_year,
+            casting_number: r.casting_number,
+            product_number: r.product_number,
+            quantity: r.quantity,
+            purchase_date: r.purchase_date,
+            purchase_price: r.purchase_price,
+            purchase_currency: r.purchase_currency,
+            ownership_status: r.ownership_status,
+            location_id: r.location_id,
+            location_name: r.location_name,
+            is_favourite: r.is_favourite,
+            archived_at: r.archived_at,
+            primary_image_id: r.primary_image_id,
+            primary_thumb_url: thumb_url,
+            image_count: r.image_count,
+            tags: tags,
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+        })
+    }
+    out
+}
+
+pub fn query_collection_summary() -> CollectionSummaryDto needs { sql.Db } fails { sql.Error } {
+    sql"""
+SELECT count(*) FILTER (WHERE archived_at IS NULL)::bigint AS total_entries,
+       coalesce(sum(quantity) FILTER (WHERE archived_at IS NULL), 0)::bigint AS total_quantity,
+       count(*) FILTER (WHERE is_favourite = TRUE AND archived_at IS NULL)::bigint AS favourites_count,
+       count(*) FILTER (WHERE archived_at IS NOT NULL)::bigint AS archived_count
+FROM cars
+""".query_one<CollectionSummaryDto>()?
+}
+
+pub fn list_cars_query(f: CarFilterParams) -> CarListResponseDto needs { sql.Db } fails { sql.Error } {
+    let where_q = build_where_clause(f)
+    let order_sql = sort_sql_clause(f.sort)
+    let limit = f.limit
+    let offset = f.offset
+
+    let count_q = sql"""
+SELECT count(*)::bigint AS cnt
+FROM cars c
+LEFT JOIN vehicle_manufacturers vm ON vm.id = c.vehicle_manufacturer_id
+INNER JOIN diecast_manufacturers dm ON dm.id = c.diecast_manufacturer_id
+LEFT JOIN series ser ON ser.id = c.series_id
+LEFT JOIN editions ed ON ed.id = c.edition_id
+$where_q
+"""
+    let total = count_q.scalar<i64>()?
+
+    let summary_frag = sql.frag(CAR_SUMMARY_SELECT)
+    let order_frag = sql.frag(order_sql)
+    let list_q = sql"$summary_frag $where_q ORDER BY $order_frag LIMIT $limit OFFSET $offset"
+    let rows = list_q.query_as<CarSummaryRow>()?
+    let items = hydrate_car_summaries(rows)?
+    let summary = query_collection_summary()?
+    let has_more = (offset + items.len().to_i64()) < total
+    let next_cursor: Option<str> = if has_more {
+        let next_off = offset + items.len().to_i64()
+        .Some("$next_off")
+    } else {
+        .None
+    }
+
+    CarListResponseDto {
+        items: items,
+        total: total,
+        limit: limit,
+        offset: offset,
+        has_more: has_more,
+        next_cursor: next_cursor,
+        summary: summary,
+    }
+}
+
+pub fn get_car_row(car_id: str) -> Option<CarDetailRow> needs { sql.Db } fails { sql.Error } {
+    let base = sql.frag(CAR_DETAIL_SELECT)
+    sql"$base WHERE c.id = CAST($car_id AS uuid)".query_opt<CarDetailRow>()?
+}
+
+pub fn list_car_images(car_id: str) -> Vec<CarImageDto> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"""
+SELECT id::text AS id, car_id::text AS car_id, storage_key, thumb_key, mime_type,
+       byte_size, width, height, sort_order, is_primary, created_at::text AS created_at
+FROM car_images
+WHERE car_id = CAST($car_id AS uuid)
+ORDER BY is_primary DESC, sort_order ASC, created_at ASC
+""".query_as<CarImageRow>()?
+    let out: Vec<CarImageDto> = Vec.with_capacity<CarImageDto>(rows.len())
+    for i in 0..rows.len() {
+        let .Some(r) = rows.get_cloned(i) else { continue }
+        out.push(image_row_to_dto(move r))
+    }
+    out
+}
+
+pub fn list_car_tags(car_id: str) -> Vec<TagDto> needs { sql.Db } fails { sql.Error } {
+    sql"""
+SELECT t.id::text AS id, t.name, t.color, 0::bigint AS car_count
+FROM car_tags ct
+INNER JOIN tags t ON t.id = ct.tag_id
+WHERE ct.car_id = CAST($car_id AS uuid)
+ORDER BY lower(t.name) ASC
+""".query_as<TagDto>()?
+}
+
+pub fn get_prev_next_car_ids(car_id: str) -> PrevNextRow needs { sql.Db } fails { sql.Error } {
+    sql"""
+WITH target AS (
+    SELECT id, created_at FROM cars WHERE id = CAST($car_id AS uuid)
+)
+SELECT
+    (SELECT c.id::text FROM cars c, target t
+     WHERE c.archived_at IS NULL
+       AND (c.created_at > t.created_at OR (c.created_at = t.created_at AND c.id > t.id))
+     ORDER BY c.created_at ASC, c.id ASC
+     LIMIT 1) AS prev_id,
+    (SELECT c.id::text FROM cars c, target t
+     WHERE c.archived_at IS NULL
+       AND (c.created_at < t.created_at OR (c.created_at = t.created_at AND c.id < t.id))
+     ORDER BY c.created_at DESC, c.id DESC
+     LIMIT 1) AS next_id
+""".query_one<PrevNextRow>()?
+}
+
+pub fn load_car_detail(car_id: str) -> Option<CarDetailDto> needs { sql.Db } fails { sql.Error } {
+    let .Some(r) = get_car_row(car_id)? else { return .None }
+    let images = list_car_images(car_id)?
+    let tags = list_car_tags(car_id)?
+    let pn = get_prev_next_car_ids(car_id)?
+    .Some(CarDetailDto {
+        id: r.id,
+        vehicle_model: r.vehicle_model,
+        vehicle_manufacturer_id: r.vehicle_manufacturer_id,
+        vehicle_manufacturer_name: r.vehicle_manufacturer_name,
+        vehicle_generation: r.vehicle_generation,
+        vehicle_year: r.vehicle_year,
+        category_id: r.category_id,
+        category_name: r.category_name,
+        colour: r.colour,
+        livery: r.livery,
+        country_of_origin: r.country_of_origin,
+        diecast_manufacturer_id: r.diecast_manufacturer_id,
+        diecast_manufacturer_name: r.diecast_manufacturer_name,
+        scale_id: r.scale_id,
+        scale_label: r.scale_label,
+        series_id: r.series_id,
+        series_name: r.series_name,
+        casting_number: r.casting_number,
+        product_number: r.product_number,
+        release_year: r.release_year,
+        edition_id: r.edition_id,
+        edition_name: r.edition_name,
+        edition_color: r.edition_color,
+        variant: r.variant,
+        material: r.material,
+        production_quantity: r.production_quantity,
+        production_number: r.production_number,
+        packaging_type: r.packaging_type,
+        quantity: r.quantity,
+        purchase_date: r.purchase_date,
+        purchase_price: r.purchase_price,
+        purchase_currency: r.purchase_currency,
+        purchased_from: r.purchased_from,
+        vehicle_condition: r.vehicle_condition,
+        packaging_condition: r.packaging_condition,
+        ownership_status: r.ownership_status,
+        location_id: r.location_id,
+        location_name: r.location_name,
+        notes: r.notes,
+        reference_links: r.reference_links,
+        custom_attributes: r.custom_attributes,
+        is_favourite: r.is_favourite,
+        archived_at: r.archived_at,
+        short_code: r.short_code,
+        images: images,
+        tags: tags,
+        prev_id: pn.prev_id,
+        next_id: pn.next_id,
+        created_at: r.created_at,
+        updated_at: r.updated_at,
+    })
+}
+
+pub fn sync_car_tags(car_id: str, tag_ids: [str]) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM car_tags WHERE car_id = CAST($car_id AS uuid)".exec()?
+    for i in 0..tag_ids.len() {
+        let tid: str = tag_ids[i].clone()
+        let _ = sql"INSERT INTO car_tags (car_id, tag_id) VALUES (CAST($car_id AS uuid), CAST($tid AS uuid)) ON CONFLICT DO NOTHING".exec()?
+    }
+}
+
+pub fn insert_car(d: ValidatedCarData, short_code: Option<str>) -> str needs { sql.Db } fails { sql.Error } {
+    let v_model = d.vehicle_model
+    let dm_id = d.diecast_manufacturer_id
+    let vm_id = d.vehicle_manufacturer_id
+    let v_gen = d.vehicle_generation
+    let v_year = d.vehicle_year
+    let cat_id = d.category_id
+    let colour = d.colour
+    let livery = d.livery
+    let origin = d.country_of_origin
+    let sc_id = d.scale_id
+    let ser_id = d.series_id
+    let casting = d.casting_number
+    let prod_no = d.product_number
+    let r_year = d.release_year
+    let ed_id = d.edition_id
+    let variant = d.variant
+    let material = d.material
+    let prod_qty = d.production_quantity
+    let prod_num = d.production_number
+    let pkg = d.packaging_type
+    let qty = d.quantity
+    let p_date = d.purchase_date
+    let p_price = d.purchase_price
+    let p_curr = d.purchase_currency
+    let seller = d.purchased_from
+    let v_cond = d.vehicle_condition
+    let p_cond = d.packaging_condition
+    let status = d.ownership_status
+    let loc_id = d.location_id
+    let notes = d.notes
+    let ref_links = d.reference_links
+    let custom_attrs = d.custom_attributes
+    let fav = d.is_favourite
+
+    let row = sql"""
+INSERT INTO cars (
+    vehicle_model, diecast_manufacturer_id, vehicle_manufacturer_id, vehicle_generation,
+    vehicle_year, category_id, colour, livery, country_of_origin,
+    scale_id, series_id, casting_number, product_number, release_year,
+    edition_id, variant, material, production_quantity, production_number,
+    packaging_type, quantity, purchase_date, purchase_price, purchase_currency,
+    purchased_from, vehicle_condition, packaging_condition, ownership_status,
+    location_id, notes, reference_links, custom_attributes, is_favourite, short_code
+) VALUES (
+    $v_model, CAST($dm_id AS uuid), CAST($vm_id AS uuid), $v_gen,
+    $v_year, CAST($cat_id AS uuid), $colour, $livery, $origin,
+    CAST($sc_id AS uuid), CAST($ser_id AS uuid), $casting, $prod_no, $r_year,
+    CAST($ed_id AS uuid), $variant, $material, $prod_qty, $prod_num,
+    $pkg, $qty, CAST($p_date AS date), CAST($p_price AS numeric(12,2)), $p_curr,
+    $seller, $v_cond, $p_cond, $status,
+    CAST($loc_id AS uuid), $notes, CAST($ref_links AS jsonb), CAST($custom_attrs AS jsonb), $fav, $short_code
+)
+RETURNING id::text AS id
+""".returning_one<IdRow>()?
+    if d.tag_ids is .Some(tids) {
+        sync_car_tags(row.id, tids.view_of())?
+    }
+    row.id
+}
+
+pub fn update_car_row(car_id: str, d: ValidatedCarData) needs { sql.Db } fails { sql.Error } {
+    let v_model = d.vehicle_model
+    let dm_id = d.diecast_manufacturer_id
+    let vm_id = d.vehicle_manufacturer_id
+    let v_gen = d.vehicle_generation
+    let v_year = d.vehicle_year
+    let cat_id = d.category_id
+    let colour = d.colour
+    let livery = d.livery
+    let origin = d.country_of_origin
+    let sc_id = d.scale_id
+    let ser_id = d.series_id
+    let casting = d.casting_number
+    let prod_no = d.product_number
+    let r_year = d.release_year
+    let ed_id = d.edition_id
+    let variant = d.variant
+    let material = d.material
+    let prod_qty = d.production_quantity
+    let prod_num = d.production_number
+    let pkg = d.packaging_type
+    let qty = d.quantity
+    let p_date = d.purchase_date
+    let p_price = d.purchase_price
+    let p_curr = d.purchase_currency
+    let seller = d.purchased_from
+    let v_cond = d.vehicle_condition
+    let p_cond = d.packaging_condition
+    let status = d.ownership_status
+    let loc_id = d.location_id
+    let notes = d.notes
+    let ref_links = d.reference_links
+    let custom_attrs = d.custom_attributes
+    let fav = d.is_favourite
+
+    let _ = sql"""
+UPDATE cars SET
+    vehicle_model = $v_model,
+    diecast_manufacturer_id = CAST($dm_id AS uuid),
+    vehicle_manufacturer_id = CAST($vm_id AS uuid),
+    vehicle_generation = $v_gen,
+    vehicle_year = $v_year,
+    category_id = CAST($cat_id AS uuid),
+    colour = $colour,
+    livery = $livery,
+    country_of_origin = $origin,
+    scale_id = CAST($sc_id AS uuid),
+    series_id = CAST($ser_id AS uuid),
+    casting_number = $casting,
+    product_number = $prod_no,
+    release_year = $r_year,
+    edition_id = CAST($ed_id AS uuid),
+    variant = $variant,
+    material = $material,
+    production_quantity = $prod_qty,
+    production_number = $prod_num,
+    packaging_type = $pkg,
+    quantity = $qty,
+    purchase_date = CAST($p_date AS date),
+    purchase_price = CAST($p_price AS numeric(12,2)),
+    purchase_currency = $p_curr,
+    purchased_from = $seller,
+    vehicle_condition = $v_cond,
+    packaging_condition = $p_cond,
+    ownership_status = $status,
+    location_id = CAST($loc_id AS uuid),
+    notes = $notes,
+    reference_links = CAST($ref_links AS jsonb),
+    custom_attributes = CAST($custom_attrs AS jsonb),
+    is_favourite = $fav
+WHERE id = CAST($car_id AS uuid)
+""".exec()?
+
+    if d.tag_ids is .Some(tids) {
+        sync_car_tags(car_id, tids.view_of())?
+    }
+}
+
+pub fn find_duplicate_cars(
+    vehicle_model: str,
+    diecast_manufacturer_id: str,
+    casting_number: Option<str>,
+    exclude_id: Option<str>,
+) -> Vec<CarSummaryDto> needs { sql.Db } fails { sql.Error } {
+    let summary_frag = sql.frag(CAR_SUMMARY_SELECT)
+    let m_trim = vehicle_model.trim()
+    let conds: Vec<sql.Query> = [sql.frag("c.archived_at IS NULL")]
+    if exclude_id is .Some(ex) {
+        conds.push(sql"c.id <> CAST($ex AS uuid)")
+    }
+    let match_parts: Vec<sql.Query> = [
+        sql"(c.diecast_manufacturer_id = CAST($diecast_manufacturer_id AS uuid) AND lower(c.vehicle_model) = lower($m_trim))",
+    ]
+    if casting_number is .Some(cn) {
+        let ct = cn.trim()
+        if !ct.is_empty() {
+            match_parts.push(sql"(c.casting_number IS NOT NULL AND lower(c.casting_number) = lower($ct))")
+        }
+    }
+    let or_match = sql.or_all(match_parts.view_of())
+    conds.push(sql"($or_match)")
+    let where_q = sql.where_all(conds.view_of())
+    let rows = sql"$summary_frag $where_q ORDER BY c.created_at DESC LIMIT 5".query_as<CarSummaryRow>()?
+    hydrate_car_summaries(rows)?
+}

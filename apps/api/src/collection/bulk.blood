@@ -1,0 +1,245 @@
+namespace castline_api
+
+// Transactional bulk collection operations: delete, archive, restore, add_tags, remove_tags, update_fields.
+
+@derive(std.Json)
+pub struct BulkCarsReq {
+    pub action: str,
+    pub car_ids: Vec<str>,
+    pub tag_ids: Option<Vec<str>> = .None,
+    pub diecast_manufacturer_id: Option<str> = .None,
+    pub vehicle_manufacturer_id: Option<str> = .None,
+    pub series_id: Option<str> = .None,
+    pub scale_id: Option<str> = .None,
+    pub edition_id: Option<str> = .None,
+    pub category_id: Option<str> = .None,
+    pub location_id: Option<str> = .None,
+    pub ownership_status: Option<str> = .None,
+    pub is_favourite: Option<bool> = .None,
+}
+
+@derive(std.Json)
+pub struct BulkCarsResp {
+    pub affected: i64,
+    pub action: str,
+    pub errors: Vec<str>,
+}
+
+pub struct BulkDeleteOutcome {
+    pub affected: i64,
+    pub image_keys: Vec<ImageKeyRow>,
+}
+
+pub fn is_valid_bulk_action(s: str) -> bool {
+    s == "delete"
+        || s == "archive"
+        || s == "restore"
+        || s == "add_tags"
+        || s == "remove_tags"
+        || s == "update_fields"
+}
+
+fn validate_uuid_list(ids: [str], label: str, max_len: u64) -> str fails { ValidationError } {
+    if ids.is_empty() {
+        fail ValidationError { message: "$label cannot be empty" }
+    }
+    if ids.len() > max_len {
+        fail ValidationError { message: "$label exceeds maximum of $max_len items" }
+    }
+    let csv = ""
+    for i in 0..ids.len() {
+        let tid = ids[i].trim()
+        if !is_valid_uuid(tid) {
+            fail ValidationError { message: "all $label must be valid UUIDs" }
+        }
+        if i > 0 { csv.push(",") }
+        csv.push(tid)
+    }
+    csv
+}
+
+fn validate_bulk_opt_uuid(v: Option<str>, label: str) -> Option<str> fails { ValidationError } {
+    match v {
+        .Some(raw) => {
+            let t = raw.trim()
+            if t.is_empty() {
+                .None
+            } else if is_valid_uuid(t) {
+                Option.Some(t.clone())
+            } else {
+                fail ValidationError { message: "$label must be a valid UUID" }
+            }
+        },
+        .None => .None,
+    }
+}
+
+pub fn handle_bulk_cars(req: http.Request, cfg: AppConfig, req_id: str) -> http.Response needs { sql.Db, std.sys.Fs, std.sys.Stdio } {
+    let body = decode_json_body<BulkCarsReq>(req, req_id) catch { res => return res }
+    let action = body.action.trim()
+    if !is_valid_bulk_action(action) {
+        return json_error(422, "validation_error", "invalid bulk action", req_id)
+    }
+    let car_csv = validate_uuid_list(body.car_ids.view_of(), "car_ids", 500u64) catch {
+        err => return json_error(422, "validation_error", err.message, req_id),
+    }
+
+    if action == "delete" {
+        let outcome = sql.tx_write<BulkDeleteOutcome>() { mut tx =>
+            provide { sql.InTx(tx.id()) } {
+                let keys = sql"""
+SELECT storage_key, thumb_key FROM car_images
+WHERE car_id = ANY(string_to_array($car_csv, ',')::uuid[])
+""".query_as<ImageKeyRow>()?
+                let affected = sql"""
+DELETE FROM cars
+WHERE id = ANY(string_to_array($car_csv, ',')::uuid[])
+""".exec()?
+                BulkDeleteOutcome { affected: affected, image_keys: keys }
+            }
+        } catch { err => return map_sql_error(err, req_id) }
+
+        for i in 0..outcome.image_keys.len() {
+            let .Some(k) = outcome.image_keys.get_view(i) else { continue }
+            remove_car_media_file(cfg.data_dir, "originals", k.storage_key)
+            if k.thumb_key is .Some(tk) {
+                remove_car_media_file(cfg.data_dir, "thumbnails", tk)
+            }
+        }
+        return http.Response.json(200, BulkCarsResp { affected: outcome.affected, action: action, errors: [] })
+    }
+
+    if action == "archive" {
+        let affected = sql.tx_write<i64>() { mut tx =>
+            provide { sql.InTx(tx.id()) } {
+                sql"""
+UPDATE cars SET archived_at = now(), ownership_status = 'archived'
+WHERE id = ANY(string_to_array($car_csv, ',')::uuid[])
+""".exec()?
+            }
+        } catch { err => return map_sql_error(err, req_id) }
+        return http.Response.json(200, BulkCarsResp { affected: affected, action: action, errors: [] })
+    }
+
+    if action == "restore" {
+        let affected = sql.tx_write<i64>() { mut tx =>
+            provide { sql.InTx(tx.id()) } {
+                sql"""
+UPDATE cars SET archived_at = NULL, ownership_status = 'owned'
+WHERE id = ANY(string_to_array($car_csv, ',')::uuid[])
+""".exec()?
+            }
+        } catch { err => return map_sql_error(err, req_id) }
+        return http.Response.json(200, BulkCarsResp { affected: affected, action: action, errors: [] })
+    }
+
+    if action == "add_tags" || action == "remove_tags" {
+        let .Some(tag_vec) = body.tag_ids else {
+            return json_error(422, "validation_error", "tag_ids is required for tag bulk actions", req_id)
+        }
+        let tag_csv = validate_uuid_list(tag_vec.view_of(), "tag_ids", 100u64) catch {
+            err => return json_error(422, "validation_error", err.message, req_id),
+        }
+        let affected = sql.tx_write<i64>() { mut tx =>
+            provide { sql.InTx(tx.id()) } {
+                if action == "add_tags" {
+                    sql"""
+INSERT INTO car_tags (car_id, tag_id)
+SELECT c.id, t.id
+FROM cars c
+CROSS JOIN tags t
+WHERE c.id = ANY(string_to_array($car_csv, ',')::uuid[])
+  AND t.id = ANY(string_to_array($tag_csv, ',')::uuid[])
+ON CONFLICT DO NOTHING
+""".exec()?
+                } else {
+                    sql"""
+DELETE FROM car_tags
+WHERE car_id = ANY(string_to_array($car_csv, ',')::uuid[])
+  AND tag_id = ANY(string_to_array($tag_csv, ',')::uuid[])
+""".exec()?
+                }
+            }
+        } catch { err => return map_sql_error(err, req_id) }
+        return http.Response.json(200, BulkCarsResp { affected: affected, action: action, errors: [] })
+    }
+
+    // update_fields
+    let dm_id = validate_bulk_opt_uuid(body.diecast_manufacturer_id, "diecast_manufacturer_id") catch {
+        err => return json_error(422, "validation_error", err.message, req_id),
+    }
+    let vm_id = validate_bulk_opt_uuid(body.vehicle_manufacturer_id, "vehicle_manufacturer_id") catch {
+        err => return json_error(422, "validation_error", err.message, req_id),
+    }
+    let ser_id = validate_bulk_opt_uuid(body.series_id, "series_id") catch {
+        err => return json_error(422, "validation_error", err.message, req_id),
+    }
+    let sc_id = validate_bulk_opt_uuid(body.scale_id, "scale_id") catch {
+        err => return json_error(422, "validation_error", err.message, req_id),
+    }
+    let ed_id = validate_bulk_opt_uuid(body.edition_id, "edition_id") catch {
+        err => return json_error(422, "validation_error", err.message, req_id),
+    }
+    let cat_id = validate_bulk_opt_uuid(body.category_id, "category_id") catch {
+        err => return json_error(422, "validation_error", err.message, req_id),
+    }
+    let loc_id = validate_bulk_opt_uuid(body.location_id, "location_id") catch {
+        err => return json_error(422, "validation_error", err.message, req_id),
+    }
+    let status: Option<str> = match body.ownership_status {
+        .Some(s) => {
+            let t = s.trim()
+            if !is_valid_ownership_status(t) {
+                return json_error(422, "validation_error", "invalid ownership_status", req_id)
+            }
+            Option.Some(t.clone())
+        },
+        .None => Option.None,
+    }
+    let fav = body.is_favourite
+
+    let sets: Vec<sql.Query> = []
+    if dm_id is .Some(v) {
+        let owned = v.clone()
+        sets.push(sql"diecast_manufacturer_id = CAST($owned AS uuid)")
+    }
+    if body.vehicle_manufacturer_id.is_some() {
+        sets.push(sql"vehicle_manufacturer_id = CAST($vm_id AS uuid)")
+    }
+    if body.series_id.is_some() {
+        sets.push(sql"series_id = CAST($ser_id AS uuid)")
+    }
+    if body.scale_id.is_some() {
+        sets.push(sql"scale_id = CAST($sc_id AS uuid)")
+    }
+    if body.edition_id.is_some() {
+        sets.push(sql"edition_id = CAST($ed_id AS uuid)")
+    }
+    if body.category_id.is_some() {
+        sets.push(sql"category_id = CAST($cat_id AS uuid)")
+    }
+    if body.location_id.is_some() {
+        sets.push(sql"location_id = CAST($loc_id AS uuid)")
+    }
+    if status is .Some(s) {
+        let owned = s.clone()
+        sets.push(sql"ownership_status = $owned")
+    }
+    if fav is .Some(b) {
+        sets.push(sql"is_favourite = $b")
+    }
+    if sets.is_empty() {
+        return json_error(422, "validation_error", "update_fields requires at least one field to update", req_id)
+    }
+
+    let set_q = sql.join_queries(sets.view_of(), ", ")
+    let update_q = sql"UPDATE cars SET $set_q WHERE id = ANY(string_to_array($car_csv, ',')::uuid[])"
+
+    let affected = sql.tx_write<i64>() { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            update_q.exec()?
+        }
+    } catch { err => return map_sql_error(err, req_id) }
+
+    http.Response.json(200, BulkCarsResp { affected: affected, action: action, errors: [] })
+}

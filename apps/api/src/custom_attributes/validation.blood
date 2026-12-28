@@ -1,0 +1,149 @@
+namespace castline_api
+
+// Validation for custom attribute definitions and JSONB custom attribute payloads on cars.
+
+pub fn is_valid_attr_key(s: str) -> bool {
+    if s.is_empty() || s.len() > 64 {
+        return false
+    }
+    let first = s.byte(0)
+    if first < 'a' || first > 'z' {
+        return false
+    }
+    for i in 1..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+pub fn is_valid_attr_type(s: str) -> bool {
+    s == "text"
+        || s == "number"
+        || s == "boolean"
+        || s == "date"
+        || s == "single_select"
+        || s == "multi_select"
+}
+
+fn contains_str(items: [str], needle: str) -> bool {
+    for i in 0..items.len() {
+        if items[i] == needle {
+            return true
+        }
+    }
+    false
+}
+
+pub fn validate_attr_value_against_def(def: CustomAttributeDto, val: std.json.Value) fails { ValidationError } {
+    let label = def.label
+    if val is .Null {
+        if def.is_required {
+            fail ValidationError { message: "custom attribute '$label' is required" }
+        }
+        return
+    }
+    match def.value_type {
+        "text" => {
+            if !(val is .Str { .. }) {
+                fail ValidationError { message: "custom attribute '$label' must be text" }
+            }
+        },
+        "number" => {
+            if !(val is .Number { .. }) {
+                fail ValidationError { message: "custom attribute '$label' must be a number" }
+            }
+        },
+        "boolean" => {
+            if !(val is .Bool { .. }) {
+                fail ValidationError { message: "custom attribute '$label' must be a boolean" }
+            }
+        },
+        "date" => {
+            match val {
+                .Str { value } => {
+                    if !value.is_empty() && !is_valid_iso_date(value) {
+                        fail ValidationError { message: "custom attribute '$label' must be YYYY-MM-DD" }
+                    }
+                },
+                _ => fail ValidationError { message: "custom attribute '$label' must be a date string" },
+            }
+        },
+        "single_select" => {
+            match val {
+                .Str { value } => {
+                    if !value.is_empty() && !contains_str(def.options.view_of(), value) {
+                        fail ValidationError { message: "custom attribute '$label' must be one of the configured options" }
+                    }
+                },
+                _ => fail ValidationError { message: "custom attribute '$label' must be a single option string" },
+            }
+        },
+        "multi_select" => {
+            match val {
+                .List { items } => {
+                    for i in 0..items.len() {
+                        match items[i] {
+                            .Str { value } => {
+                                if !contains_str(def.options.view_of(), value) {
+                                    fail ValidationError { message: "custom attribute '$label' contains an unknown option" }
+                                }
+                            },
+                            _ => fail ValidationError { message: "custom attribute '$label' items must be strings" },
+                        }
+                    }
+                },
+                _ => fail ValidationError { message: "custom attribute '$label' must be an array of options" },
+            }
+        },
+        _ => (),
+    }
+}
+
+pub fn validate_custom_attributes_with_defs(raw_json: str, defs: [CustomAttributeDto]) fails { ValidationError } {
+    let parsed = std.json.decode<std.json.Value>(raw_json) catch {
+        std.json.Bad { .. } => fail ValidationError { message: "custom_attributes must be valid JSON" },
+    }
+    let .Object { keys, values } = parsed else {
+        fail ValidationError { message: "custom_attributes must be a JSON object" }
+    }
+    for d_idx in 0..defs.len() {
+        let def = defs[d_idx]
+        let found_idx: Option<u64> = .None
+        for k_idx in 0..keys.len() {
+            if keys[k_idx] == def.key {
+                found_idx = .Some(k_idx)
+                break
+            }
+        }
+        match found_idx {
+            .Some(k_idx) => {
+                if k_idx < values.len() {
+                    validate_attr_value_against_def(def, values[k_idx])?
+                }
+            },
+            .None => (),
+        }
+    }
+}
+
+pub fn validate_custom_attributes_json(raw_json: str) needs { sql.Db } fails { ValidationError, sql.Error } {
+    let t = raw_json.trim()
+    if t.is_empty() || t == "{}" {
+        return
+    }
+    let rows = sql"""
+SELECT id::text AS id, key, label, value_type, options::text AS options, is_required, sort_order
+FROM custom_attribute_definitions
+ORDER BY sort_order ASC, lower(label) ASC
+""".query_as<CustomAttributeRow>()?
+    let defs: Vec<CustomAttributeDto> = Vec.with_capacity<CustomAttributeDto>(rows.len())
+    for i in 0..rows.len() {
+        let .Some(r) = rows.get_cloned(i) else { continue }
+        defs.push(custom_attr_row_to_dto(move r))
+    }
+    validate_custom_attributes_with_defs(t, defs.view_of())?
+}

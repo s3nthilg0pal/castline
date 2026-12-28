@@ -1,0 +1,131 @@
+namespace castline_api
+
+// DTOs and request types for hierarchical physical storage locations, location media, and QR codes.
+
+@derive(sql.Row, std.Json, std.Eq, std.Show)
+pub struct LocationSummaryDto {
+    pub id: str,
+    pub parent_id: Option<str>,
+    pub name: str,
+    pub location_type: str,
+    pub description: Option<str>,
+    pub capacity: Option<i32>,
+    pub notes: Option<str>,
+    pub short_code: Option<str>,
+    pub car_count: i64,
+    pub total_car_count: i64,
+    pub primary_image_id: Option<str>,
+    pub image_count: i64,
+}
+
+@derive(sql.Row, std.Json, std.Eq, std.Show)
+pub struct LocationAncestorDto {
+    pub id: str,
+    pub name: str,
+    pub location_type: str,
+}
+
+@derive(sql.Row)
+pub struct LocationImageRow {
+    pub id: str,
+    pub location_id: str,
+    pub storage_key: str,
+    pub thumb_key: Option<str>,
+    pub mime_type: str,
+    pub byte_size: i64,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub sort_order: i32,
+    pub is_primary: bool,
+    pub created_at: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct LocationImageDto {
+    pub id: str,
+    pub location_id: str,
+    pub original_url: str,
+    pub thumb_url: str,
+    pub mime_type: str,
+    pub byte_size: i64,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub sort_order: i32,
+    pub is_primary: bool,
+    pub created_at: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct LocationDetailDto {
+    pub id: str,
+    pub parent_id: Option<str>,
+    pub name: str,
+    pub location_type: str,
+    pub description: Option<str>,
+    pub capacity: Option<i32>,
+    pub notes: Option<str>,
+    pub short_code: Option<str>,
+    pub car_count: i64,
+    pub total_car_count: i64,
+    pub ancestors: Vec<LocationAncestorDto>,
+    pub children: Vec<LocationSummaryDto>,
+    pub images: Vec<LocationImageDto>,
+}
+
+@derive(sql.Row, std.Json, std.Eq, std.Show, Copy)
+pub struct LocationOverviewStatsDto {
+    pub total_locations: i64,
+    pub assigned_cars: i64,
+    pub unassigned_cars: i64,
+}
+
+@derive(std.Json)
+pub struct CreateLocationReq {
+    pub name: str,
+    pub parent_id: Option<str> = .None,
+    pub location_type: Option<str> = .None,
+    pub description: Option<str> = .None,
+    pub capacity: Option<i32> = .None,
+    pub notes: Option<str> = .None,
+    pub short_code: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct UpdateLocationReq {
+    pub name: Option<str> = .None,
+    pub parent_id: Option<str> = .None,
+    pub location_type: Option<str> = .None,
+    pub description: Option<str> = .None,
+    pub capacity: Option<i32> = .None,
+    pub clear_capacity: Option<bool> = .None,
+    pub notes: Option<str> = .None,
+    pub short_code: Option<str> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct QrPayloadDto {
+    pub kind: str,
+    pub id: str,
+    pub name: str,
+    pub short_code: Option<str>,
+    pub url_path: str,
+}
+
+@derive(sql.Row)
+pub struct QrLookupRow {
+    pub id: str,
+    pub name: str,
+    pub short_code: Option<str>,
+}
+
+@derive(sql.Row)
+pub struct LocationBaseRow {
+    pub id: str,
+    pub parent_id: Option<str>,
+    pub name: str,
+    pub location_type: str,
+    pub description: Option<str>,
+    pub capacity: Option<i32>,
+    pub notes: Option<str>,
+    pub short_code: Option<str>,
+}

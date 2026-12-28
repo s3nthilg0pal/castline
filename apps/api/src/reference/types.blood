@@ -1,0 +1,130 @@
+namespace castline_api
+
+// DTOs for reference data and application settings.
+
+@derive(sql.Row, std.Json, std.Eq, std.Show)
+pub struct VehicleManufacturerDto {
+    pub id: str,
+    pub name: str,
+    pub country: Option<str>,
+    pub notes: Option<str>,
+    pub car_count: i64,
+}
+
+@derive(std.Json)
+pub struct CreateVehicleManufacturerReq {
+    pub name: str,
+    pub country: Option<str> = .None,
+    pub notes: Option<str> = .None,
+}
+
+@derive(sql.Row, std.Json, std.Eq, std.Show)
+pub struct DiecastManufacturerDto {
+    pub id: str,
+    pub name: str,
+    pub country: Option<str>,
+    pub website: Option<str>,
+    pub notes: Option<str>,
+    pub car_count: i64,
+}
+
+@derive(std.Json)
+pub struct CreateDiecastManufacturerReq {
+    pub name: str,
+    pub country: Option<str> = .None,
+    pub website: Option<str> = .None,
+    pub notes: Option<str> = .None,
+}
+
+@derive(sql.Row, std.Json, std.Eq, std.Show)
+pub struct SeriesDto {
+    pub id: str,
+    pub diecast_manufacturer_id: str,
+    pub diecast_manufacturer_name: str,
+    pub name: str,
+    pub description: Option<str>,
+    pub car_count: i64,
+}
+
+@derive(std.Json)
+pub struct CreateSeriesReq {
+    pub diecast_manufacturer_id: str,
+    pub name: str,
+    pub description: Option<str> = .None,
+}
+
+@derive(sql.Row, std.Json, std.Eq, std.Show)
+pub struct ScaleDto {
+    pub id: str,
+    pub label: str,
+    pub sort_order: i32,
+    pub car_count: i64,
+}
+
+@derive(std.Json)
+pub struct CreateScaleReq {
+    pub label: str,
+    pub sort_order: Option<i32> = .None,
+}
+
+@derive(sql.Row, std.Json, std.Eq, std.Show)
+pub struct EditionDto {
+    pub id: str,
+    pub name: str,
+    pub slug: str,
+    pub color: Option<str>,
+    pub is_system: bool,
+    pub car_count: i64,
+}
+
+@derive(std.Json)
+pub struct CreateEditionReq {
+    pub name: str,
+    pub color: Option<str> = .None,
+}
+
+@derive(sql.Row, std.Json, std.Eq, std.Show)
+pub struct CategoryDto {
+    pub id: str,
+    pub name: str,
+    pub car_count: i64,
+}
+
+@derive(std.Json)
+pub struct CreateCategoryReq {
+    pub name: str,
+}
+
+@derive(sql.Row, std.Json, std.Eq, std.Show)
+pub struct TagDto {
+    pub id: str,
+    pub name: str,
+    pub color: Option<str>,
+    pub car_count: i64,
+}
+
+@derive(std.Json)
+pub struct CreateTagReq {
+    pub name: str,
+    pub color: Option<str> = .None,
+}
+
+@derive(sql.Row)
+pub struct SettingRow {
+    pub key: str,
+    pub value: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct SettingsDto {
+    pub defaultCurrency: str,
+    pub collectionView: str,
+    pub galleryDensity: str,
+}
+
+@derive(std.Json)
+pub struct UpdateSettingsReq {
+    pub defaultCurrency: Option<str> = .None,
+    pub collectionView: Option<str> = .None,
+    pub galleryDensity: Option<str> = .None,
+}

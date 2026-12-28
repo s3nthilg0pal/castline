@@ -1,0 +1,159 @@
+namespace blood_poc
+
+// Unit and loopback tests for Castline Phase 0 Blood PoC.
+
+test "uuid validator accepts canonical UUID and rejects invalid input" {
+    assert is_valid_uuid("01a2bb25-c313-7bf1-9aca-ee5eb6483601")
+    assert is_valid_uuid("550E8400-E29B-41D4-A716-446655440000")
+    assert !is_valid_uuid("")
+    assert !is_valid_uuid("not-a-uuid")
+    assert !is_valid_uuid("01a2bb25-c313-7bf1-9aca-ee5eb648360g")
+    assert !is_valid_uuid("../../etc/passwd")
+}
+
+test "storage key validator prevents path traversal" {
+    assert is_safe_storage_key("abcd1234.jpg")
+    assert is_safe_storage_key("01a2_thumb.png")
+    assert !is_safe_storage_key("")
+    assert !is_safe_storage_key("../secret")
+    assert !is_safe_storage_key("a/b.png")
+    assert !is_safe_storage_key("a\\b.png")
+    assert !is_safe_storage_key("foo..bar.png")
+}
+
+test "thumb dimensions preserve aspect ratio without upscaling" {
+    assert thumb_dimensions(100, 80, 480) == (100u32, 80u32)
+    assert thumb_dimensions(1600, 800, 480) == (480u32, 240u32)
+    assert thumb_dimensions(800, 1600, 480) == (240u32, 480u32)
+    assert thumb_dimensions(1000, 1000, 480) == (480u32, 480u32)
+}
+
+test "multipart parser extracts text field and binary file part" {
+    let body_str = "--BOUND123\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nPorsche 911\r\n--BOUND123\r\nContent-Disposition: form-data; name=\"file\"; filename=\"car.png\"\r\nContent-Type: image/png\r\n\r\nPNGDATA\r\n--BOUND123--\r\n"
+    let parts = parse_multipart(std.bytes.of_str(body_str).view_of(), "multipart/form-data; boundary=\"BOUND123\"", 8)?
+    assert parts.len() == 2
+    assert parts[0].name == "title"
+    assert std.text.from_utf8_slice(parts[0].data.view_of())? == "Porsche 911"
+    assert parts[1].name == "file"
+    assert parts[1].filename == .Some("car.png")
+    assert parts[1].content_type == .Some("image/png")
+    assert std.text.from_utf8_slice(parts[1].data.view_of())? == "PNGDATA"
+}
+
+test "multipart parser rejects missing boundary and malformed body" {
+    let err1 = try extract_boundary("application/json")
+    assert err1.is_err()
+    let err2 = try parse_multipart(std.bytes.of_str("garbage").view_of(), "multipart/form-data; boundary=abc", 4)
+    assert err2.is_err()
+}
+
+test "image pipeline validates PNG, rejects garbage, and encodes JPEG thumbnail" {
+    // Build a valid 64x32 RGBA PNG in memory using pkg/image
+    let w: u32 = 64
+    let h: u32 = 32
+    let pixels = Vec.filled<u8>((w * h * 4).to_u64(), 0u8)
+    let y: u32 = 0
+    while y < h {
+        let x: u32 = 0
+        while x < w {
+            let idx = ((y * w + x) * 4).to_u64()
+            pixels[idx] = 220u8
+            pixels[idx + 1] = 40u8
+            pixels[idx + 2] = 40u8
+            pixels[idx + 3] = 255u8
+            x += 1
+        }
+        y += 1
+    }
+    let src = image.Image { w: w, h: h, pixels: pixels }
+    let png = image.png_encode(src)?
+    let info = validate_and_inspect(png.view_of())?
+    assert info.mime_type == "image/png"
+    assert info.ext == "png"
+    assert info.width == 64u32
+    assert info.height == 32u32
+
+    let thumb = generate_thumbnail_jpeg(png.view_of(), 32u32)?
+    let thumb_hdr = image.inspect(thumb.view_of(), image.Caps.default())?
+    assert thumb_hdr.format == .Jpeg
+    assert thumb_hdr.w == 32u32
+    assert thumb_hdr.h == 16u32
+
+    let bad = try validate_and_inspect(std.bytes.of_str("not an image").view_of())
+    assert bad.is_err()
+}
+
+test "JSON serde roundtrip for CreateItemReq and ErrorBody" {
+    let raw = r#"{"model":"911 GT3 RS","manufacturer":"Mini GT","price_nzd":"28.00","metadata_json":"{\"steering\":\"LHD\"}"}"#
+    let req = std.json.decode<CreateItemReq>(raw)?
+    assert req.model == "911 GT3 RS"
+    assert req.manufacturer == "Mini GT"
+    assert req.price_nzd == .Some("28.00")
+
+    let err_resp = json_error(404, "not_found", "item not found", "abc123")
+    assert err_resp.status == 404
+}
+
+test "media save and read work against MemFs and block traversal" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let data = std.bytes.of_str("hello-image")
+        let thumb = std.bytes.of_str("hello-thumb")
+        save_media_pair("/data", "abc.png", "abc_thumb.jpg", data.view_of(), thumb.view_of())?
+        let got = read_media_file("/data", "originals", "abc.png")?
+        assert std.text.from_utf8(got)? == "hello-image"
+        let bad = try read_media_file("/data", "originals", "../secret")
+        assert bad.is_err()
+    }
+}
+
+test "image pipeline validates JPEG and encodes resized thumbnail" {
+    let w: u32 = 128
+    let h: u32 = 64
+    let pixels = Vec.filled<u8>((w * h * 4).to_u64(), 255u8)
+    let src = image.Image { w: w, h: h, pixels: pixels }
+    let jpg = image.jpeg_encode_420(src, 90u32)?
+    let info = validate_and_inspect(jpg.view_of())?
+    assert info.mime_type == "image/jpeg"
+    assert info.ext == "jpg"
+    assert info.width == 128u32
+    assert info.height == 64u32
+
+    let thumb = generate_thumbnail_jpeg(jpg.view_of(), 48u32)?
+    let hdr = image.inspect(thumb.view_of(), image.Caps.default())?
+    assert hdr.format == .Jpeg
+    assert hdr.w == 48u32
+    assert hdr.h == 24u32
+}
+
+test "loopback HTTP serves openapi and enforces auth proxy header" {
+    let cfg = PocConfig {
+        host_addr: http.LOOPBACK,
+        port: 0u16,
+        database_url: "",
+        data_dir: "/data",
+        auth_user_header: "Remote-User",
+        auth_proxy_secret: "secret-123",
+        require_auth: true,
+    }
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        sql.Recorder(.Postgres),
+        PocApp(cfg),
+    } {
+        let openapi_res = http.call(.Get, "/api/poc/openapi")
+        assert openapi_res.status == 200
+        assert openapi_res.header("X-Request-Id").is_some()
+
+        let unauth = http.call(.Get, "/api/poc/me")
+        assert unauth.status == 401
+
+        let bad_secret = http.call(.Get, "/api/poc/me", "Remote-User: senthil\r\nX-Proxy-Secret: wrong\r\n")
+        assert bad_secret.status == 401
+
+        let ok = http.call(.Get, "/api/poc/me", "Remote-User: senthil\r\nX-Proxy-Secret: secret-123\r\n")
+        assert ok.status == 200
+    }
+}

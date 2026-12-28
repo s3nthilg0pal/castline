@@ -1,0 +1,28 @@
+{
+  "name": "castline",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "./scripts/dev.sh",
+    "dev:api": "cd apps/api && blood run",
+    "dev:web": "vp run --filter @castline/web dev",
+    "build": "vp run -r build",
+    "build:api": "cd apps/api && blood build -o castline-api",
+    "check": "vp check",
+    "fmt": "vp fmt",
+    "lint": "vp lint",
+    "test": "vp test",
+    "test:api": "cd apps/api && blood test",
+    "test:api:integration": "./apps/api/integration-test.sh",
+    "db:start": "./scripts/db-start.sh",
+    "db:stop": "./scripts/db-stop.sh",
+    "db:reset": "./scripts/db-reset.sh dev"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "typescript": "^5.9.3",
+    "vite-plus": "1.12.0"
+  },
+  "packageManager": "pnpm@10.34.10"
+}

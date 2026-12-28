@@ -1,0 +1,36 @@
+# Local runtime data & databases
+.local/
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Node / pnpm / Vite+
+node_modules/
+dist/
+.vite/
+.vp/
+*.tsbuildinfo
+playwright-report/
+test-results/
+
+# Blood compiler outputs & caches
+target/
+*.out
+*.k2
+experiments/blood-poc/blood-poc-bin
+experiments/blood-poc/.blood-store/
+apps/api/castline-api
+apps/api/.blood-store/
+backups/
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db

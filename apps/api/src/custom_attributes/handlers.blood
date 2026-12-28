@@ -1,0 +1,123 @@
+namespace castline_api
+
+// CRUD handlers for custom attribute definitions.
+
+fn clean_attr_options(raw: Option<Vec<str>>) -> Vec<str> {
+    match raw {
+        .Some(list) => {
+            let out: Vec<str> = []
+            for i in 0..list.len() {
+                let .Some(v) = list.get_view(i) else { continue }
+                let t = v.trim()
+                if !t.is_empty() {
+                    out.push(t.clone())
+                }
+            }
+            out
+        },
+        .None => [],
+    }
+}
+
+pub fn handle_list_custom_attributes(req_id: str) -> http.Response needs { sql.Db } {
+    let rows = sql"""
+SELECT id::text AS id, key, label, value_type, options::text AS options, is_required, sort_order
+FROM custom_attribute_definitions
+ORDER BY sort_order ASC, lower(label) ASC
+""".query_as<CustomAttributeRow>() catch { err => return map_sql_error(err, req_id) }
+    let out: Vec<CustomAttributeDto> = Vec.with_capacity<CustomAttributeDto>(rows.len())
+    for i in 0..rows.len() {
+        let .Some(r) = rows.get_cloned(i) else { continue }
+        out.push(custom_attr_row_to_dto(move r))
+    }
+    http.Response.json(200, out)
+}
+
+pub fn handle_create_custom_attribute(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let body = decode_json_body<CreateCustomAttributeReq>(req, req_id) catch { res => return res }
+    let key = body.key.trim()
+    let label = body.label.trim()
+    let vtype = body.value_type.trim()
+    if !is_valid_attr_key(key) {
+        return json_error(422, "validation_error", "key must start with lowercase letter and contain only a-z, 0-9, and _", req_id)
+    }
+    if label.is_empty() {
+        return json_error(422, "validation_error", "label is required", req_id)
+    }
+    if !is_valid_attr_type(vtype) {
+        return json_error(422, "validation_error", "invalid value_type", req_id)
+    }
+    let opts = clean_attr_options(body.options)
+    if (vtype == "single_select" || vtype == "multi_select") && opts.is_empty() {
+        return json_error(422, "validation_error", "select attributes require at least one option", req_id)
+    }
+    let opts_json = std.json.encode(opts)
+    let is_req = body.is_required ?? false
+    let sort_ord = (body.sort_order ?? 100i32).to_i64()
+
+    let created = sql"""
+INSERT INTO custom_attribute_definitions (key, label, value_type, options, is_required, sort_order)
+VALUES ($key, $label, $vtype, CAST($opts_json AS jsonb), $is_req, $sort_ord)
+RETURNING id::text AS id, key, label, value_type, options::text AS options, is_required, sort_order
+""".returning_one<CustomAttributeRow>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(201, custom_attr_row_to_dto(move created))
+}
+
+pub fn handle_update_custom_attribute(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "attribute id must be a valid UUID", req_id)
+    }
+    let body = decode_json_body<UpdateCustomAttributeReq>(req, req_id) catch { res => return res }
+    let existing_opt = sql"""
+SELECT id::text AS id, key, label, value_type, options::text AS options, is_required, sort_order
+FROM custom_attribute_definitions
+WHERE id = CAST($id AS uuid)
+""".query_opt<CustomAttributeRow>() catch { err => return map_sql_error(err, req_id) }
+    let .Some(ex) = existing_opt else {
+        return json_error(404, "not_found", "custom attribute definition not found", req_id)
+    }
+
+    let label = match body.label {
+        .Some(l) => {
+            let t = l.trim()
+            if t.is_empty() { return json_error(422, "validation_error", "label cannot be empty", req_id) }
+            t
+        },
+        .None => ex.label.clone(),
+    }
+    let opts_json = match body.options {
+        .Some(list) => {
+            let cleaned = clean_attr_options(.Some(list))
+            if (ex.value_type == "single_select" || ex.value_type == "multi_select") && cleaned.is_empty() {
+                return json_error(422, "validation_error", "select attributes require at least one option", req_id)
+            }
+            std.json.encode(cleaned)
+        },
+        .None => ex.options.clone(),
+    }
+    let is_req = body.is_required ?? ex.is_required
+    let sort_ord = (body.sort_order ?? ex.sort_order).to_i64()
+
+    let updated = sql"""
+UPDATE custom_attribute_definitions
+SET label = $label, options = CAST($opts_json AS jsonb), is_required = $is_req, sort_order = $sort_ord
+WHERE id = CAST($id AS uuid)
+RETURNING id::text AS id, key, label, value_type, options::text AS options, is_required, sort_order
+""".returning_one<CustomAttributeRow>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, custom_attr_row_to_dto(move updated))
+}
+
+pub fn handle_delete_custom_attribute(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "attribute id must be a valid UUID", req_id)
+    }
+    let affected = sql"DELETE FROM custom_attribute_definitions WHERE id = CAST($id AS uuid)".exec() catch {
+        err => return map_sql_error(err, req_id),
+    }
+    if affected == 0 {
+        return json_error(404, "not_found", "custom attribute definition not found", req_id)
+    }
+    http.Response.no_content()
+}

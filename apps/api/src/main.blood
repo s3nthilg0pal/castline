@@ -1,0 +1,280 @@
+namespace castline_api
+
+// Castline Phase 1 Backend Entry Point (Blood 0.0.25)
+
+pub fn endpoints(max_upload_bytes: u64) -> Vec<http.Endpoint> {
+    [
+        http.Endpoint { method: .Get, path: "/api/health", summary: "Health and database check", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/me", summary: "Authenticated identity", status: 200 },
+
+        // Cars CRUD & actions
+        http.Endpoint { method: .Get, path: "/api/cars", summary: "List cars with search, filters, sorting, pagination", status: 200 },
+        http.Endpoint { method: .Post, path: "/api/cars", summary: "Create a car", status: 201 },
+        http.Endpoint { method: .Get, path: "/api/cars/duplicates", summary: "Find potential duplicate cars", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/cars/{id}", summary: "Get car detail", status: 200 },
+        http.Endpoint { method: .Patch, path: "/api/cars/{id}", summary: "Update a car", status: 200 },
+        http.Endpoint { method: .Delete, path: "/api/cars/{id}", summary: "Permanently delete a car", status: 204 },
+        http.Endpoint { method: .Post, path: "/api/cars/{id}/duplicate", summary: "Duplicate a car", status: 201 },
+        http.Endpoint { method: .Post, path: "/api/cars/{id}/favourite", summary: "Toggle car favourite", status: 200 },
+        http.Endpoint { method: .Post, path: "/api/cars/{id}/archive", summary: "Archive a car", status: 200 },
+        http.Endpoint { method: .Post, path: "/api/cars/{id}/restore", summary: "Restore an archived car", status: 200 },
+
+        // Car images & media
+        http.Endpoint { method: .Post, path: "/api/cars/{id}/images", summary: "Upload car image", status: 201, max_body: .Some(max_upload_bytes + 1_048_576u64) },
+        http.Endpoint { method: .Put, path: "/api/cars/{id}/images/reorder", summary: "Reorder car images", status: 200 },
+        http.Endpoint { method: .Patch, path: "/api/cars/{id}/images/{imageId}", summary: "Update car image metadata", status: 200 },
+        http.Endpoint { method: .Delete, path: "/api/cars/{id}/images/{imageId}", summary: "Delete car image", status: 204 },
+        http.Endpoint { method: .Get, path: "/api/media/cars/{imageId}/original", summary: "Serve original car image", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/media/cars/{imageId}/thumb", summary: "Serve thumbnail car image", status: 200 },
+
+        // Reference data & settings
+        http.Endpoint { method: .Get, path: "/api/manufacturers/vehicles", summary: "List vehicle manufacturers", status: 200 },
+        http.Endpoint { method: .Post, path: "/api/manufacturers/vehicles", summary: "Create vehicle manufacturer", status: 201 },
+        http.Endpoint { method: .Get, path: "/api/manufacturers/diecast", summary: "List diecast manufacturers", status: 200 },
+        http.Endpoint { method: .Post, path: "/api/manufacturers/diecast", summary: "Create diecast manufacturer", status: 201 },
+        http.Endpoint { method: .Get, path: "/api/series", summary: "List series", status: 200 },
+        http.Endpoint { method: .Post, path: "/api/series", summary: "Create series", status: 201 },
+        http.Endpoint { method: .Get, path: "/api/scales", summary: "List scales", status: 200 },
+        http.Endpoint { method: .Post, path: "/api/scales", summary: "Create scale", status: 201 },
+        http.Endpoint { method: .Get, path: "/api/editions", summary: "List editions", status: 200 },
+        http.Endpoint { method: .Post, path: "/api/editions", summary: "Create edition", status: 201 },
+        http.Endpoint { method: .Get, path: "/api/categories", summary: "List categories", status: 200 },
+        http.Endpoint { method: .Post, path: "/api/categories", summary: "Create category", status: 201 },
+        http.Endpoint { method: .Get, path: "/api/tags", summary: "List tags", status: 200 },
+        http.Endpoint { method: .Post, path: "/api/tags", summary: "Create tag", status: 201 },
+        http.Endpoint { method: .Get, path: "/api/locations", summary: "List storage locations", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/settings", summary: "Get application settings", status: 200 },
+        http.Endpoint { method: .Patch, path: "/api/settings", summary: "Update application settings", status: 200 },
+
+        // Phase 2 — Collection organisation
+        http.Endpoint { method: .Post, path: "/api/cars/bulk", summary: "Bulk car operations", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/cars/{id}/related", summary: "Related variants", status: 200 },
+
+        http.Endpoint { method: .Get, path: "/api/custom-attributes", summary: "List custom attributes", status: 200 },
+        http.Endpoint { method: .Post, path: "/api/custom-attributes", summary: "Create custom attribute", status: 201 },
+        http.Endpoint { method: .Patch, path: "/api/custom-attributes/{id}", summary: "Update custom attribute", status: 200 },
+        http.Endpoint { method: .Delete, path: "/api/custom-attributes/{id}", summary: "Delete custom attribute", status: 204 },
+
+        http.Endpoint { method: .Get, path: "/api/smart-collections", summary: "List smart collections", status: 200 },
+        http.Endpoint { method: .Post, path: "/api/smart-collections", summary: "Create smart collection", status: 201 },
+        http.Endpoint { method: .Get, path: "/api/smart-collections/{id}", summary: "Get smart collection", status: 200 },
+        http.Endpoint { method: .Patch, path: "/api/smart-collections/{id}", summary: "Update smart collection", status: 200 },
+        http.Endpoint { method: .Delete, path: "/api/smart-collections/{id}", summary: "Delete smart collection", status: 204 },
+
+        http.Endpoint { method: .Post, path: "/api/manufacturers/vehicles/merge", summary: "Merge vehicle manufacturers", status: 200 },
+        http.Endpoint { method: .Patch, path: "/api/manufacturers/vehicles/{id}", summary: "Update vehicle manufacturer", status: 200 },
+        http.Endpoint { method: .Delete, path: "/api/manufacturers/vehicles/{id}", summary: "Delete vehicle manufacturer", status: 204 },
+
+        http.Endpoint { method: .Post, path: "/api/manufacturers/diecast/merge", summary: "Merge diecast manufacturers", status: 200 },
+        http.Endpoint { method: .Patch, path: "/api/manufacturers/diecast/{id}", summary: "Update diecast manufacturer", status: 200 },
+        http.Endpoint { method: .Delete, path: "/api/manufacturers/diecast/{id}", summary: "Delete diecast manufacturer", status: 204 },
+
+        http.Endpoint { method: .Post, path: "/api/series/merge", summary: "Merge series", status: 200 },
+        http.Endpoint { method: .Patch, path: "/api/series/{id}", summary: "Update series", status: 200 },
+        http.Endpoint { method: .Delete, path: "/api/series/{id}", summary: "Delete series", status: 204 },
+
+        http.Endpoint { method: .Patch, path: "/api/scales/{id}", summary: "Update scale", status: 200 },
+        http.Endpoint { method: .Delete, path: "/api/scales/{id}", summary: "Delete scale", status: 204 },
+
+        http.Endpoint { method: .Patch, path: "/api/editions/{id}", summary: "Update edition", status: 200 },
+        http.Endpoint { method: .Delete, path: "/api/editions/{id}", summary: "Delete edition", status: 204 },
+
+        http.Endpoint { method: .Patch, path: "/api/categories/{id}", summary: "Update category", status: 200 },
+        http.Endpoint { method: .Delete, path: "/api/categories/{id}", summary: "Delete category", status: 204 },
+
+        http.Endpoint { method: .Patch, path: "/api/tags/{id}", summary: "Update tag", status: 200 },
+        http.Endpoint { method: .Delete, path: "/api/tags/{id}", summary: "Delete tag", status: 204 },
+
+        // Phase 3 — Physical storage, location media, QR codes, and short-code lookup
+        http.Endpoint { method: .Get, path: "/api/locations/stats", summary: "Storage overview statistics", status: 200 },
+        http.Endpoint { method: .Post, path: "/api/locations", summary: "Create storage location", status: 201 },
+        http.Endpoint { method: .Get, path: "/api/locations/{id}", summary: "Get storage location detail", status: 200 },
+        http.Endpoint { method: .Patch, path: "/api/locations/{id}", summary: "Update or move storage location", status: 200 },
+        http.Endpoint { method: .Delete, path: "/api/locations/{id}", summary: "Delete storage location", status: 204 },
+        http.Endpoint { method: .Get, path: "/api/locations/{id}/cars", summary: "List cars in location", status: 200 },
+        http.Endpoint { method: .Post, path: "/api/locations/{id}/images", summary: "Upload location image", status: 201, max_body: .Some(max_upload_bytes + 1_048_576u64) },
+        http.Endpoint { method: .Patch, path: "/api/locations/{id}/images/{imageId}", summary: "Update location image metadata", status: 200 },
+        http.Endpoint { method: .Delete, path: "/api/locations/{id}/images/{imageId}", summary: "Delete location image", status: 204 },
+        http.Endpoint { method: .Get, path: "/api/media/locations/{imageId}/original", summary: "Serve original location image", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/media/locations/{imageId}/thumb", summary: "Serve thumbnail location image", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/locations/{id}/qr", summary: "Get location QR payload", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/cars/{id}/qr", summary: "Get car QR payload", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/lookup/{code}", summary: "Resolve short code or UUID", status: 200 },
+
+        // AI vision car identification (OpenAI-compatible /chat/completions)
+        http.Endpoint { method: .Get, path: "/api/ai/status", summary: "AI identification configuration status", status: 200 },
+        http.Endpoint { method: .Post, path: "/api/cars/identify", summary: "Identify diecast car details from photo", status: 200, max_body: .Some(max_upload_bytes + 1_048_576u64) },
+    ]
+}
+
+pub layer CastlineApp(cfg: AppConfig): http.App needs { sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let rts = endpoints(cfg.max_upload_bytes)
+        for i in 0..rts.len() {
+            let .Some(ep) = rts.get_view(i) else { continue }
+            b.add_endpoint(ep, i.to_u32())?
+        }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let start_ns = std.sys.Clock.now()
+        let req_id = req.header("X-Request-Id") ?? generate_request_id()
+        if http.unmatched_response(req) is .Some(res) {
+            return res.with_header("X-Request-Id", req_id)
+        }
+        let route_id = req.route_id()
+        let ans = if route_id == 0u32 {
+            handle_health(req_id)
+        } else {
+            let auth_user = authenticate(req, cfg) catch {
+                err => {
+                    let unauth = json_error(401, "unauthorized", err.message, req_id)
+                    let end_ns = std.sys.Clock.now()
+                    log_request(req_id, req.method(), route_id, unauth.status, start_ns, end_ns)
+                    return unauth.with_header("X-Request-Id", req_id)
+                },
+            }
+            match route_id {
+                1u32 => handle_me(auth_user),
+                2u32 => handle_list_cars(req, req_id),
+                3u32 => handle_create_car(req, req_id),
+                4u32 => handle_find_duplicates(req, req_id),
+                5u32 => handle_get_car(req, req_id),
+                6u32 => handle_update_car(req, req_id),
+                7u32 => handle_delete_car(req, cfg, req_id),
+                8u32 => handle_duplicate_car(req, req_id),
+                9u32 => handle_set_favourite(req, req_id),
+                10u32 => handle_archive_car(req, req_id),
+                11u32 => handle_restore_car(req, req_id),
+                12u32 => handle_upload_car_image(req, cfg, req_id),
+                13u32 => handle_reorder_car_images(req, req_id),
+                14u32 => handle_update_car_image(req, req_id),
+                15u32 => handle_delete_car_image(req, cfg, req_id),
+                16u32 => handle_serve_car_media(req, cfg, req_id, false),
+                17u32 => handle_serve_car_media(req, cfg, req_id, true),
+                18u32 => handle_list_vehicle_manufacturers(req_id),
+                19u32 => handle_create_vehicle_manufacturer(req, req_id),
+                20u32 => handle_list_diecast_manufacturers(req_id),
+                21u32 => handle_create_diecast_manufacturer(req, req_id),
+                22u32 => handle_list_series(req, req_id),
+                23u32 => handle_create_series(req, req_id),
+                24u32 => handle_list_scales(req_id),
+                25u32 => handle_create_scale(req, req_id),
+                26u32 => handle_list_editions(req_id),
+                27u32 => handle_create_edition(req, req_id),
+                28u32 => handle_list_categories(req_id),
+                29u32 => handle_create_category(req, req_id),
+                30u32 => handle_list_tags(req_id),
+                31u32 => handle_create_tag(req, req_id),
+                32u32 => handle_list_locations(req_id),
+                33u32 => handle_get_settings(req_id),
+                34u32 => handle_update_settings(req, req_id),
+                35u32 => handle_bulk_cars(req, cfg, req_id),
+                36u32 => handle_get_related_cars(req, req_id),
+                37u32 => handle_list_custom_attributes(req_id),
+                38u32 => handle_create_custom_attribute(req, req_id),
+                39u32 => handle_update_custom_attribute(req, req_id),
+                40u32 => handle_delete_custom_attribute(req, req_id),
+                41u32 => handle_list_smart_collections(req_id),
+                42u32 => handle_create_smart_collection(req, req_id),
+                43u32 => handle_get_smart_collection(req, req_id),
+                44u32 => handle_update_smart_collection(req, req_id),
+                45u32 => handle_delete_smart_collection(req, req_id),
+                46u32 => handle_merge_vehicle_manufacturers(req, req_id),
+                47u32 => handle_update_vehicle_manufacturer(req, req_id),
+                48u32 => handle_delete_vehicle_manufacturer(req, req_id),
+                49u32 => handle_merge_diecast_manufacturers(req, req_id),
+                50u32 => handle_update_diecast_manufacturer(req, req_id),
+                51u32 => handle_delete_diecast_manufacturer(req, req_id),
+                52u32 => handle_merge_series(req, req_id),
+                53u32 => handle_update_series(req, req_id),
+                54u32 => handle_delete_series(req, req_id),
+                55u32 => handle_update_scale(req, req_id),
+                56u32 => handle_delete_scale(req, req_id),
+                57u32 => handle_update_edition(req, req_id),
+                58u32 => handle_delete_edition(req, req_id),
+                59u32 => handle_update_category(req, req_id),
+                60u32 => handle_delete_category(req, req_id),
+                61u32 => handle_update_tag(req, req_id),
+                62u32 => handle_delete_tag(req, req_id),
+                63u32 => handle_location_stats(req_id),
+                64u32 => handle_create_location(req, req_id),
+                65u32 => handle_get_location(req, req_id),
+                66u32 => handle_update_location(req, req_id),
+                67u32 => handle_delete_location(req, cfg, req_id),
+                68u32 => handle_location_cars(req, req_id),
+                69u32 => handle_upload_location_image(req, cfg, req_id),
+                70u32 => handle_update_location_image(req, req_id),
+                71u32 => handle_delete_location_image(req, cfg, req_id),
+                72u32 => handle_serve_location_media(req, cfg, req_id, false),
+                73u32 => handle_serve_location_media(req, cfg, req_id, true),
+                74u32 => handle_location_qr(req, req_id),
+                75u32 => handle_car_qr(req, req_id),
+                76u32 => handle_lookup_code(req, req_id),
+                77u32 => handle_ai_status(cfg),
+                78u32 => handle_identify_car(req, cfg, req_id),
+                _ => json_error(404, "not_found", "route not found", req_id),
+            }
+        }
+        let end_ns = std.sys.Clock.now()
+        log_request(req_id, req.method(), route_id, ans.status, start_ns, end_ns)
+        ans.with_header("X-Request-Id", req_id)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let cfg = load_config()
+        ensure_media_dirs(cfg.data_dir) catch {
+            err => {
+                std.sys.Stdio.eprintln("{\"event\":\"startup_error\",\"message\":\"${std.text.show(err)}\"}")
+                return 1u8
+            },
+        }
+        let code: u8 = try {
+            let pool = sql.pg.Pool.open_url(cfg.database_url)?
+            defer pool.close()
+            provide { sql.pg.Pooled(pool) } {
+                let serve_rc: u8 = try {
+                    let listener = http.listen_on(cfg.host_addr, cfg.port)?
+                    defer { std.sys.Net.close(move listener) ?? () }
+                    let signals = std.sys.Signals.open([.Int, .Term])?
+                    defer signals.close() ?? ()
+                    let opts = http.ServeOptions {
+                        addr: cfg.host_addr,
+                        config: http.Config { max_body: cfg.max_upload_bytes + 1_048_576u64 },
+                        drain_ms: 5000,
+                    }
+                    let fetch_cfg = http.ClientFetchConfig {
+                        allow_http: cfg.ai_base_url.starts_with("http://"),
+                        allow_private_ips: cfg.ai_allow_private_urls || cfg.ai_base_url.starts_with("http://"),
+                    }
+                    provide { http.DnsLookup, http.ClientFetch(fetch_cfg) } {
+                        provide { CastlineApp(cfg) } {
+                            std.sys.Stdio.eprintln("{\"event\":\"startup\",\"service\":\"castline-api\",\"port\":${cfg.port},\"data_dir\":\"${cfg.data_dir}\",\"auth_required\":${cfg.require_auth},\"ai_enabled\":${!cfg.ai_base_url.is_empty()}}")
+                            http.serve_on_signals(listener, signals, opts, { _ => .Continue })?
+                            std.sys.Stdio.eprintln("{\"event\":\"shutdown\",\"service\":\"castline-api\",\"status\":\"clean\"}")
+                        }
+                    }
+                    0u8
+                } catch {
+                    std.sys.IoError { .. } => {
+                        std.sys.Stdio.eprintln("{\"event\":\"fatal\",\"message\":\"failed to bind or serve HTTP\"}")
+                        1u8
+                    },
+                    _ => {
+                        std.sys.Stdio.eprintln("{\"event\":\"fatal\",\"message\":\"HTTP route conflict\"}")
+                        1u8
+                    },
+                }
+                serve_rc
+            }
+        } catch {
+            err => {
+                std.sys.Stdio.eprintln("{\"event\":\"fatal\",\"message\":\"${std.text.show(err)}\"}")
+                1u8
+            },
+        }
+        code
+    }
+}

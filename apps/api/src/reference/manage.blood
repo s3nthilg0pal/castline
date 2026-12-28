@@ -1,0 +1,469 @@
+namespace castline_api
+
+// Reference data management: update, guarded delete (409 when in use), and merge duplicates.
+
+@derive(std.Json)
+pub struct MergeReq {
+    pub source_id: str,
+    pub target_id: str,
+}
+
+@derive(std.Json)
+pub struct UpdateVehicleManufacturerReq {
+    pub name: Option<str> = .None,
+    pub country: Option<str> = .None,
+    pub notes: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct UpdateDiecastManufacturerReq {
+    pub name: Option<str> = .None,
+    pub country: Option<str> = .None,
+    pub website: Option<str> = .None,
+    pub notes: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct UpdateSeriesReq {
+    pub name: Option<str> = .None,
+    pub description: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct UpdateScaleReq {
+    pub label: Option<str> = .None,
+    pub sort_order: Option<i32> = .None,
+}
+
+@derive(std.Json)
+pub struct UpdateEditionReq {
+    pub name: Option<str> = .None,
+    pub color: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct UpdateCategoryReq {
+    pub name: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct UpdateTagReq {
+    pub name: Option<str> = .None,
+    pub color: Option<str> = .None,
+}
+
+@derive(sql.Row)
+pub struct SeriesLookupRow {
+    pub id: str,
+    pub name: str,
+}
+
+// --- Vehicle Manufacturers ---
+
+pub fn handle_update_vehicle_manufacturer(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) { return json_error(400, "invalid_id", "invalid UUID", req_id) }
+    let body = decode_json_body<UpdateVehicleManufacturerReq>(req, req_id) catch { res => return res }
+    let ex_opt = sql"""
+SELECT vm.id::text AS id, vm.name, vm.country, vm.notes, count(c.id)::bigint AS car_count
+FROM vehicle_manufacturers vm LEFT JOIN cars c ON c.vehicle_manufacturer_id = vm.id
+WHERE vm.id = CAST($id AS uuid) GROUP BY vm.id
+""".query_opt<VehicleManufacturerDto>() catch { err => return map_sql_error(err, req_id) }
+    let .Some(ex) = ex_opt else { return json_error(404, "not_found", "vehicle manufacturer not found", req_id) }
+
+    let name = match body.name {
+        .Some(n) => {
+            let t = n.trim()
+            if t.is_empty() { return json_error(422, "validation_error", "name cannot be empty", req_id) }
+            t
+        },
+        .None => ex.name.clone(),
+    }
+    let country = if body.country.is_some() { clean_opt_str(body.country) } else { ex.country.clone() }
+    let notes = if body.notes.is_some() { clean_opt_str(body.notes) } else { ex.notes.clone() }
+    let updated = sql"""
+UPDATE vehicle_manufacturers SET name = $name, country = $country, notes = $notes
+WHERE id = CAST($id AS uuid)
+RETURNING id::text AS id, name, country, notes, 0::bigint AS car_count
+""".returning_one<VehicleManufacturerDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, updated)
+}
+
+pub fn handle_delete_vehicle_manufacturer(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) { return json_error(400, "invalid_id", "invalid UUID", req_id) }
+    let used = sql"SELECT count(*)::bigint AS cnt FROM cars WHERE vehicle_manufacturer_id = CAST($id AS uuid)"
+        .query_one<CountRow>() catch { err => return map_sql_error(err, req_id) }
+    if used.cnt > 0 {
+        return json_error(409, "in_use", "Cannot delete vehicle manufacturer while ${used.cnt} car(s) reference it. Merge or reassign them first.", req_id)
+    }
+    let affected = sql"DELETE FROM vehicle_manufacturers WHERE id = CAST($id AS uuid)".exec() catch {
+        err => return map_sql_error(err, req_id),
+    }
+    if affected == 0 { return json_error(404, "not_found", "vehicle manufacturer not found", req_id) }
+    http.Response.no_content()
+}
+
+pub fn handle_merge_vehicle_manufacturers(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let body = decode_json_body<MergeReq>(req, req_id) catch { res => return res }
+    let src = body.source_id.trim()
+    let dst = body.target_id.trim()
+    if !is_valid_uuid(src) || !is_valid_uuid(dst) || src == dst {
+        return json_error(422, "validation_error", "source_id and target_id must be distinct valid UUIDs", req_id)
+    }
+    let merged = sql.tx_write<Option<VehicleManufacturerDto>>() { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let s_ok = sql"SELECT id::text AS id FROM vehicle_manufacturers WHERE id = CAST($src AS uuid)".query_opt<IdRow>()?
+            let d_ok = sql"SELECT id::text AS id FROM vehicle_manufacturers WHERE id = CAST($dst AS uuid)".query_opt<IdRow>()?
+            if s_ok.is_none() || d_ok.is_none() { return .None }
+            let _ = sql"UPDATE cars SET vehicle_manufacturer_id = CAST($dst AS uuid) WHERE vehicle_manufacturer_id = CAST($src AS uuid)".exec()?
+            let _ = sql"DELETE FROM vehicle_manufacturers WHERE id = CAST($src AS uuid)".exec()?
+            sql"""
+SELECT vm.id::text AS id, vm.name, vm.country, vm.notes,
+       count(c.id) FILTER (WHERE c.archived_at IS NULL)::bigint AS car_count
+FROM vehicle_manufacturers vm LEFT JOIN cars c ON c.vehicle_manufacturer_id = vm.id
+WHERE vm.id = CAST($dst AS uuid) GROUP BY vm.id
+""".query_opt<VehicleManufacturerDto>()?
+        }
+    } catch { err => return map_sql_error(err, req_id) }
+    match merged {
+        .Some(v) => http.Response.json(200, v),
+        .None => json_error(404, "not_found", "source or target manufacturer not found", req_id),
+    }
+}
+
+// --- Diecast Manufacturers ---
+
+pub fn handle_update_diecast_manufacturer(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) { return json_error(400, "invalid_id", "invalid UUID", req_id) }
+    let body = decode_json_body<UpdateDiecastManufacturerReq>(req, req_id) catch { res => return res }
+    let ex_opt = sql"""
+SELECT dm.id::text AS id, dm.name, dm.country, dm.website, dm.notes, count(c.id)::bigint AS car_count
+FROM diecast_manufacturers dm LEFT JOIN cars c ON c.diecast_manufacturer_id = dm.id
+WHERE dm.id = CAST($id AS uuid) GROUP BY dm.id
+""".query_opt<DiecastManufacturerDto>() catch { err => return map_sql_error(err, req_id) }
+    let .Some(ex) = ex_opt else { return json_error(404, "not_found", "diecast manufacturer not found", req_id) }
+
+    let name = match body.name {
+        .Some(n) => {
+            let t = n.trim()
+            if t.is_empty() { return json_error(422, "validation_error", "name cannot be empty", req_id) }
+            t
+        },
+        .None => ex.name.clone(),
+    }
+    let country = if body.country.is_some() { clean_opt_str(body.country) } else { ex.country.clone() }
+    let website = if body.website.is_some() { clean_opt_str(body.website) } else { ex.website.clone() }
+    let notes = if body.notes.is_some() { clean_opt_str(body.notes) } else { ex.notes.clone() }
+    let updated = sql"""
+UPDATE diecast_manufacturers SET name = $name, country = $country, website = $website, notes = $notes
+WHERE id = CAST($id AS uuid)
+RETURNING id::text AS id, name, country, website, notes, 0::bigint AS car_count
+""".returning_one<DiecastManufacturerDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, updated)
+}
+
+pub fn handle_delete_diecast_manufacturer(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) { return json_error(400, "invalid_id", "invalid UUID", req_id) }
+    let car_cnt = sql"SELECT count(*)::bigint AS cnt FROM cars WHERE diecast_manufacturer_id = CAST($id AS uuid)"
+        .query_one<CountRow>() catch { err => return map_sql_error(err, req_id) }
+    if car_cnt.cnt > 0 {
+        return json_error(409, "in_use", "Cannot delete brand while ${car_cnt.cnt} car(s) reference it. Merge or reassign them first.", req_id)
+    }
+    let ser_cnt = sql"SELECT count(*)::bigint AS cnt FROM series WHERE diecast_manufacturer_id = CAST($id AS uuid)"
+        .query_one<CountRow>() catch { err => return map_sql_error(err, req_id) }
+    if ser_cnt.cnt > 0 {
+        return json_error(409, "in_use", "Cannot delete brand while ${ser_cnt.cnt} series reference it. Merge or delete them first.", req_id)
+    }
+    let affected = sql"DELETE FROM diecast_manufacturers WHERE id = CAST($id AS uuid)".exec() catch {
+        err => return map_sql_error(err, req_id),
+    }
+    if affected == 0 { return json_error(404, "not_found", "diecast manufacturer not found", req_id) }
+    http.Response.no_content()
+}
+
+pub fn handle_merge_diecast_manufacturers(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let body = decode_json_body<MergeReq>(req, req_id) catch { res => return res }
+    let src = body.source_id.trim()
+    let dst = body.target_id.trim()
+    if !is_valid_uuid(src) || !is_valid_uuid(dst) || src == dst {
+        return json_error(422, "validation_error", "source_id and target_id must be distinct valid UUIDs", req_id)
+    }
+    let merged = sql.tx_write<Option<DiecastManufacturerDto>>() { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let s_ok = sql"SELECT id::text AS id FROM diecast_manufacturers WHERE id = CAST($src AS uuid)".query_opt<IdRow>()?
+            let d_ok = sql"SELECT id::text AS id FROM diecast_manufacturers WHERE id = CAST($dst AS uuid)".query_opt<IdRow>()?
+            if s_ok.is_none() || d_ok.is_none() { return .None }
+            let _ = sql"UPDATE cars SET diecast_manufacturer_id = CAST($dst AS uuid) WHERE diecast_manufacturer_id = CAST($src AS uuid)".exec()?
+            // Handle any colliding series names under target manufacturer before reassigning series
+            let src_series = sql"SELECT id::text AS id, name FROM series WHERE diecast_manufacturer_id = CAST($src AS uuid)".query_as<SeriesLookupRow>()?
+            for i in 0..src_series.len() {
+                let .Some(ss) = src_series.get_cloned(i) else { continue }
+                let s_id = ss.id
+                let s_name = ss.name
+                let existing_dst = sql"""
+SELECT id::text AS id FROM series
+WHERE diecast_manufacturer_id = CAST($dst AS uuid) AND lower(btrim(name)) = lower(btrim($s_name))
+LIMIT 1
+""".query_opt<IdRow>()?
+                match existing_dst {
+                    .Some(ds) => {
+                        let d_ser_id = ds.id
+                        let _ = sql"UPDATE cars SET series_id = CAST($d_ser_id AS uuid) WHERE series_id = CAST($s_id AS uuid)".exec()?
+                        let _ = sql"DELETE FROM series WHERE id = CAST($s_id AS uuid)".exec()?
+                    },
+                    .None => {
+                        let _ = sql"UPDATE series SET diecast_manufacturer_id = CAST($dst AS uuid) WHERE id = CAST($s_id AS uuid)".exec()?
+                    },
+                }
+            }
+            let _ = sql"DELETE FROM diecast_manufacturers WHERE id = CAST($src AS uuid)".exec()?
+            sql"""
+SELECT dm.id::text AS id, dm.name, dm.country, dm.website, dm.notes,
+       count(c.id) FILTER (WHERE c.archived_at IS NULL)::bigint AS car_count
+FROM diecast_manufacturers dm LEFT JOIN cars c ON c.diecast_manufacturer_id = dm.id
+WHERE dm.id = CAST($dst AS uuid) GROUP BY dm.id
+""".query_opt<DiecastManufacturerDto>()?
+        }
+    } catch { err => return map_sql_error(err, req_id) }
+    match merged {
+        .Some(v) => http.Response.json(200, v),
+        .None => json_error(404, "not_found", "source or target brand not found", req_id),
+    }
+}
+
+// --- Series ---
+
+pub fn handle_update_series(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) { return json_error(400, "invalid_id", "invalid UUID", req_id) }
+    let body = decode_json_body<UpdateSeriesReq>(req, req_id) catch { res => return res }
+    let ex_opt = sql"""
+SELECT s.id::text AS id, s.diecast_manufacturer_id::text AS diecast_manufacturer_id,
+       dm.name AS diecast_manufacturer_name, s.name, s.description, 0::bigint AS car_count
+FROM series s INNER JOIN diecast_manufacturers dm ON dm.id = s.diecast_manufacturer_id
+WHERE s.id = CAST($id AS uuid)
+""".query_opt<SeriesDto>() catch { err => return map_sql_error(err, req_id) }
+    let .Some(ex) = ex_opt else { return json_error(404, "not_found", "series not found", req_id) }
+    let name = match body.name {
+        .Some(n) => {
+            let t = n.trim()
+            if t.is_empty() { return json_error(422, "validation_error", "name cannot be empty", req_id) }
+            t
+        },
+        .None => ex.name.clone(),
+    }
+    let descr = if body.description.is_some() { clean_opt_str(body.description) } else { ex.description.clone() }
+    let updated = sql"""
+WITH upd AS (
+    UPDATE series SET name = $name, description = $descr
+    WHERE id = CAST($id AS uuid)
+    RETURNING id, diecast_manufacturer_id, name, description
+)
+SELECT upd.id::text AS id, upd.diecast_manufacturer_id::text AS diecast_manufacturer_id,
+       dm.name AS diecast_manufacturer_name, upd.name, upd.description, 0::bigint AS car_count
+FROM upd INNER JOIN diecast_manufacturers dm ON dm.id = upd.diecast_manufacturer_id
+""".query_one<SeriesDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, updated)
+}
+
+pub fn handle_delete_series(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) { return json_error(400, "invalid_id", "invalid UUID", req_id) }
+    let used = sql"SELECT count(*)::bigint AS cnt FROM cars WHERE series_id = CAST($id AS uuid)"
+        .query_one<CountRow>() catch { err => return map_sql_error(err, req_id) }
+    if used.cnt > 0 {
+        return json_error(409, "in_use", "Cannot delete series while ${used.cnt} car(s) reference it. Merge or reassign them first.", req_id)
+    }
+    let affected = sql"DELETE FROM series WHERE id = CAST($id AS uuid)".exec() catch {
+        err => return map_sql_error(err, req_id),
+    }
+    if affected == 0 { return json_error(404, "not_found", "series not found", req_id) }
+    http.Response.no_content()
+}
+
+pub fn handle_merge_series(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let body = decode_json_body<MergeReq>(req, req_id) catch { res => return res }
+    let src = body.source_id.trim()
+    let dst = body.target_id.trim()
+    if !is_valid_uuid(src) || !is_valid_uuid(dst) || src == dst {
+        return json_error(422, "validation_error", "source_id and target_id must be distinct valid UUIDs", req_id)
+    }
+    let merged = sql.tx_write<Option<SeriesDto>>() { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let s_ok = sql"SELECT id::text AS id FROM series WHERE id = CAST($src AS uuid)".query_opt<IdRow>()?
+            let d_ok = sql"SELECT id::text AS id FROM series WHERE id = CAST($dst AS uuid)".query_opt<IdRow>()?
+            if s_ok.is_none() || d_ok.is_none() { return .None }
+            let _ = sql"UPDATE cars SET series_id = CAST($dst AS uuid) WHERE series_id = CAST($src AS uuid)".exec()?
+            let _ = sql"DELETE FROM series WHERE id = CAST($src AS uuid)".exec()?
+            sql"""
+SELECT s.id::text AS id, s.diecast_manufacturer_id::text AS diecast_manufacturer_id,
+       dm.name AS diecast_manufacturer_name, s.name, s.description,
+       count(c.id) FILTER (WHERE c.archived_at IS NULL)::bigint AS car_count
+FROM series s INNER JOIN diecast_manufacturers dm ON dm.id = s.diecast_manufacturer_id
+LEFT JOIN cars c ON c.series_id = s.id
+WHERE s.id = CAST($dst AS uuid) GROUP BY s.id, dm.name
+""".query_opt<SeriesDto>()?
+        }
+    } catch { err => return map_sql_error(err, req_id) }
+    match merged {
+        .Some(v) => http.Response.json(200, v),
+        .None => json_error(404, "not_found", "source or target series not found", req_id),
+    }
+}
+
+// --- Scales ---
+
+pub fn handle_update_scale(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) { return json_error(400, "invalid_id", "invalid UUID", req_id) }
+    let body = decode_json_body<UpdateScaleReq>(req, req_id) catch { res => return res }
+    let ex_opt = sql"SELECT id::text AS id, label, sort_order, 0::bigint AS car_count FROM scales WHERE id = CAST($id AS uuid)"
+        .query_opt<ScaleDto>() catch { err => return map_sql_error(err, req_id) }
+    let .Some(ex) = ex_opt else { return json_error(404, "not_found", "scale not found", req_id) }
+    let label = match body.label {
+        .Some(l) => {
+            let t = l.trim()
+            if t.is_empty() { return json_error(422, "validation_error", "label cannot be empty", req_id) }
+            t
+        },
+        .None => ex.label.clone(),
+    }
+    let sort_order = (body.sort_order ?? ex.sort_order).to_i64()
+    let updated = sql"""
+UPDATE scales SET label = $label, sort_order = $sort_order
+WHERE id = CAST($id AS uuid)
+RETURNING id::text AS id, label, sort_order, 0::bigint AS car_count
+""".returning_one<ScaleDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, updated)
+}
+
+pub fn handle_delete_scale(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) { return json_error(400, "invalid_id", "invalid UUID", req_id) }
+    let used = sql"SELECT count(*)::bigint AS cnt FROM cars WHERE scale_id = CAST($id AS uuid)"
+        .query_one<CountRow>() catch { err => return map_sql_error(err, req_id) }
+    if used.cnt > 0 {
+        return json_error(409, "in_use", "Cannot delete scale while ${used.cnt} car(s) reference it.", req_id)
+    }
+    let affected = sql"DELETE FROM scales WHERE id = CAST($id AS uuid)".exec() catch {
+        err => return map_sql_error(err, req_id),
+    }
+    if affected == 0 { return json_error(404, "not_found", "scale not found", req_id) }
+    http.Response.no_content()
+}
+
+// --- Editions ---
+
+pub fn handle_update_edition(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) { return json_error(400, "invalid_id", "invalid UUID", req_id) }
+    let body = decode_json_body<UpdateEditionReq>(req, req_id) catch { res => return res }
+    let ex_opt = sql"SELECT id::text AS id, name, slug, color, is_system, 0::bigint AS car_count FROM editions WHERE id = CAST($id AS uuid)"
+        .query_opt<EditionDto>() catch { err => return map_sql_error(err, req_id) }
+    let .Some(ex) = ex_opt else { return json_error(404, "not_found", "edition not found", req_id) }
+    let name = match body.name {
+        .Some(n) => {
+            let t = n.trim()
+            if t.is_empty() { return json_error(422, "validation_error", "name cannot be empty", req_id) }
+            t
+        },
+        .None => ex.name.clone(),
+    }
+    let slug = slugify(name)
+    let color = if body.color.is_some() { clean_opt_str(body.color) } else { ex.color.clone() }
+    let updated = sql"""
+UPDATE editions SET name = $name, slug = $slug, color = $color
+WHERE id = CAST($id AS uuid)
+RETURNING id::text AS id, name, slug, color, is_system, 0::bigint AS car_count
+""".returning_one<EditionDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, updated)
+}
+
+pub fn handle_delete_edition(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) { return json_error(400, "invalid_id", "invalid UUID", req_id) }
+    let used = sql"SELECT count(*)::bigint AS cnt FROM cars WHERE edition_id = CAST($id AS uuid)"
+        .query_one<CountRow>() catch { err => return map_sql_error(err, req_id) }
+    if used.cnt > 0 {
+        return json_error(409, "in_use", "Cannot delete edition while ${used.cnt} car(s) reference it.", req_id)
+    }
+    let affected = sql"DELETE FROM editions WHERE id = CAST($id AS uuid)".exec() catch {
+        err => return map_sql_error(err, req_id),
+    }
+    if affected == 0 { return json_error(404, "not_found", "edition not found", req_id) }
+    http.Response.no_content()
+}
+
+// --- Categories ---
+
+pub fn handle_update_category(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) { return json_error(400, "invalid_id", "invalid UUID", req_id) }
+    let body = decode_json_body<UpdateCategoryReq>(req, req_id) catch { res => return res }
+    let .Some(n) = body.name else {
+        return json_error(422, "validation_error", "name is required", req_id)
+    }
+    let name = n.trim()
+    if name.is_empty() { return json_error(422, "validation_error", "name cannot be empty", req_id) }
+    let updated = sql"""
+UPDATE categories SET name = $name WHERE id = CAST($id AS uuid)
+RETURNING id::text AS id, name, 0::bigint AS car_count
+""".returning_opt<CategoryDto>() catch { err => return map_sql_error(err, req_id) }
+    match updated {
+        .Some(v) => http.Response.json(200, v),
+        .None => json_error(404, "not_found", "category not found", req_id),
+    }
+}
+
+pub fn handle_delete_category(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) { return json_error(400, "invalid_id", "invalid UUID", req_id) }
+    let used = sql"SELECT count(*)::bigint AS cnt FROM cars WHERE category_id = CAST($id AS uuid)"
+        .query_one<CountRow>() catch { err => return map_sql_error(err, req_id) }
+    if used.cnt > 0 {
+        return json_error(409, "in_use", "Cannot delete category while ${used.cnt} car(s) reference it.", req_id)
+    }
+    let affected = sql"DELETE FROM categories WHERE id = CAST($id AS uuid)".exec() catch {
+        err => return map_sql_error(err, req_id),
+    }
+    if affected == 0 { return json_error(404, "not_found", "category not found", req_id) }
+    http.Response.no_content()
+}
+
+// --- Tags ---
+
+pub fn handle_update_tag(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) { return json_error(400, "invalid_id", "invalid UUID", req_id) }
+    let body = decode_json_body<UpdateTagReq>(req, req_id) catch { res => return res }
+    let ex_opt = sql"SELECT id::text AS id, name, color, 0::bigint AS car_count FROM tags WHERE id = CAST($id AS uuid)"
+        .query_opt<TagDto>() catch { err => return map_sql_error(err, req_id) }
+    let .Some(ex) = ex_opt else { return json_error(404, "not_found", "tag not found", req_id) }
+    let name = match body.name {
+        .Some(n) => {
+            let t = n.trim()
+            if t.is_empty() { return json_error(422, "validation_error", "name cannot be empty", req_id) }
+            t
+        },
+        .None => ex.name.clone(),
+    }
+    let color = if body.color.is_some() { clean_opt_str(body.color) } else { ex.color.clone() }
+    let updated = sql"""
+UPDATE tags SET name = $name, color = $color WHERE id = CAST($id AS uuid)
+RETURNING id::text AS id, name, color, 0::bigint AS car_count
+""".returning_one<TagDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, updated)
+}
+
+pub fn handle_delete_tag(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) { return json_error(400, "invalid_id", "invalid UUID", req_id) }
+    let affected = sql"DELETE FROM tags WHERE id = CAST($id AS uuid)".exec() catch {
+        err => return map_sql_error(err, req_id),
+    }
+    if affected == 0 { return json_error(404, "not_found", "tag not found", req_id) }
+    http.Response.no_content()
+}

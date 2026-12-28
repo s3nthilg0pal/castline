@@ -1,0 +1,85 @@
+# Castline — Self-hosted Docker Compose deployment (Debian Linux host)
+# Database and Blood API stay on the private castline_internal network.
+# Only Caddy exposes HTTP/HTTPS ports.
+#
+# To connect to an existing PostgreSQL instance instead of the bundled container:
+#   1. Override DATABASE_URL in .env
+#   2. Start with: docker compose up -d api caddy
+
+services:
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-castline}
+      POSTGRES_USER: ${POSTGRES_USER:-castline}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./database/migrations:/migrations:ro
+    networks:
+      - castline_internal
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-castline} -d ${POSTGRES_DB:-castline}']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      target: api
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-castline}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-castline}?sslmode=disable}
+      API_HOST: 0.0.0.0
+      API_PORT: 8090
+      DATA_DIR: /data
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-20971520}
+      AUTH_REQUIRED: ${AUTH_REQUIRED:-true}
+      AUTH_USER_HEADER: ${AUTH_USER_HEADER:-Remote-User}
+      AUTH_PROXY_SECRET: ${AUTH_PROXY_SECRET:?Set AUTH_PROXY_SECRET in .env}
+      AI_BASE_URL: ${AI_BASE_URL:-}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-gpt-4.1-mini}
+      AI_TIMEOUT_MS: ${AI_TIMEOUT_MS:-45000}
+      AI_ALLOW_PRIVATE_URLS: ${AI_ALLOW_PRIVATE_URLS:-false}
+    volumes:
+      - media_data:/data
+    networks:
+      - castline_internal
+
+  caddy:
+    build:
+      context: .
+      target: web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - '${HTTP_PORT:-80}:80'
+      - '${HTTPS_PORT:-443}:443'
+    environment:
+      CASTLINE_DOMAIN: ${CASTLINE_DOMAIN:-localhost}
+      AUTH_PROXY_URL: ${AUTH_PROXY_URL:-authelia:9091}
+      AUTH_PROXY_SECRET: ${AUTH_PROXY_SECRET}
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - castline_internal
+      - default
+
+networks:
+  castline_internal:
+    internal: true
+
+volumes:
+  pgdata:
+  media_data:
+  caddy_data:
+  caddy_config:

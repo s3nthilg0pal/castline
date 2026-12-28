@@ -1,0 +1,2826 @@
+openapi: 3.1.0
+info:
+  title: Castline API
+  version: 0.1.0
+  description: Personal self-hosted diecast car collection manager API (Phase 1).
+servers:
+  - url: /
+security:
+  - ProxyAuth: []
+
+components:
+  securitySchemes:
+    ProxyAuth:
+      type: apiKey
+      in: header
+      name: Remote-User
+      description: Trusted identity header injected by Caddy after external forward_auth.
+
+  parameters:
+    IdParam:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ImageIdParam:
+      name: imageId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  schemas:
+    ErrorDetail:
+      type: object
+      required: [code, message, request_id]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        request_id:
+          type: string
+        details:
+          type: string
+          nullable: true
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: '#/components/schemas/ErrorDetail'
+
+    HealthResponse:
+      type: object
+      required: [status, db, version, request_id]
+      properties:
+        status:
+          type: string
+        db:
+          type: string
+        version:
+          type: string
+        request_id:
+          type: string
+
+    MeResponse:
+      type: object
+      required: [user]
+      properties:
+        user:
+          type: string
+
+    OwnershipStatus:
+      type: string
+      enum: [owned, lent, sold, gifted, archived]
+
+    SortOption:
+      type: string
+      enum:
+        - created_desc
+        - created_asc
+        - updated_desc
+        - updated_asc
+        - model_asc
+        - model_desc
+        - vehicle_mfr_asc
+        - vehicle_mfr_desc
+        - diecast_mfr_asc
+        - diecast_mfr_desc
+        - release_year_desc
+        - release_year_asc
+        - purchase_date_desc
+        - purchase_date_asc
+        - purchase_price_desc
+        - purchase_price_asc
+
+    TagSummary:
+      type: object
+      required: [id, name, car_count]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        color:
+          type: string
+          nullable: true
+        car_count:
+          type: integer
+
+    CarImage:
+      type: object
+      required:
+        [
+          id,
+          car_id,
+          mime_type,
+          byte_size,
+          sort_order,
+          is_primary,
+          created_at,
+          original_url,
+          thumb_url,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        car_id:
+          type: string
+          format: uuid
+        mime_type:
+          type: string
+        byte_size:
+          type: integer
+        width:
+          type: integer
+          nullable: true
+        height:
+          type: integer
+          nullable: true
+        sort_order:
+          type: integer
+        is_primary:
+          type: boolean
+        created_at:
+          type: string
+        original_url:
+          type: string
+        thumb_url:
+          type: string
+
+    CarSummary:
+      type: object
+      required:
+        - id
+        - vehicle_model
+        - diecast_manufacturer_id
+        - diecast_manufacturer_name
+        - quantity
+        - purchase_currency
+        - ownership_status
+        - is_favourite
+        - image_count
+        - tags
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        vehicle_model:
+          type: string
+        vehicle_manufacturer_id:
+          type: string
+          format: uuid
+          nullable: true
+        vehicle_manufacturer_name:
+          type: string
+          nullable: true
+        vehicle_year:
+          type: integer
+          nullable: true
+        colour:
+          type: string
+          nullable: true
+        diecast_manufacturer_id:
+          type: string
+          format: uuid
+        diecast_manufacturer_name:
+          type: string
+        scale_id:
+          type: string
+          format: uuid
+          nullable: true
+        scale_label:
+          type: string
+          nullable: true
+        series_id:
+          type: string
+          format: uuid
+          nullable: true
+        series_name:
+          type: string
+          nullable: true
+        edition_id:
+          type: string
+          format: uuid
+          nullable: true
+        edition_name:
+          type: string
+          nullable: true
+        edition_color:
+          type: string
+          nullable: true
+        release_year:
+          type: integer
+          nullable: true
+        casting_number:
+          type: string
+          nullable: true
+        product_number:
+          type: string
+          nullable: true
+        quantity:
+          type: integer
+        purchase_date:
+          type: string
+          nullable: true
+        purchase_price:
+          type: string
+          nullable: true
+        purchase_currency:
+          type: string
+        ownership_status:
+          $ref: '#/components/schemas/OwnershipStatus'
+        location_id:
+          type: string
+          format: uuid
+          nullable: true
+        location_name:
+          type: string
+          nullable: true
+        is_favourite:
+          type: boolean
+        archived_at:
+          type: string
+          nullable: true
+        primary_image_id:
+          type: string
+          format: uuid
+          nullable: true
+        primary_thumb_url:
+          type: string
+          nullable: true
+        image_count:
+          type: integer
+        tags:
+          type: array
+          items:
+            $ref: '#/components/schemas/TagSummary'
+        created_at:
+          type: string
+        updated_at:
+          type: string
+
+    CarDetail:
+      type: object
+      required:
+        - id
+        - vehicle_model
+        - diecast_manufacturer_id
+        - diecast_manufacturer_name
+        - quantity
+        - purchase_currency
+        - ownership_status
+        - reference_links
+        - custom_attributes
+        - is_favourite
+        - images
+        - tags
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        vehicle_model:
+          type: string
+        vehicle_manufacturer_id:
+          type: string
+          format: uuid
+          nullable: true
+        vehicle_manufacturer_name:
+          type: string
+          nullable: true
+        vehicle_generation:
+          type: string
+          nullable: true
+        vehicle_year:
+          type: integer
+          nullable: true
+        category_id:
+          type: string
+          format: uuid
+          nullable: true
+        category_name:
+          type: string
+          nullable: true
+        colour:
+          type: string
+          nullable: true
+        livery:
+          type: string
+          nullable: true
+        country_of_origin:
+          type: string
+          nullable: true
+        diecast_manufacturer_id:
+          type: string
+          format: uuid
+        diecast_manufacturer_name:
+          type: string
+        scale_id:
+          type: string
+          format: uuid
+          nullable: true
+        scale_label:
+          type: string
+          nullable: true
+        series_id:
+          type: string
+          format: uuid
+          nullable: true
+        series_name:
+          type: string
+          nullable: true
+        casting_number:
+          type: string
+          nullable: true
+        product_number:
+          type: string
+          nullable: true
+        release_year:
+          type: integer
+          nullable: true
+        edition_id:
+          type: string
+          format: uuid
+          nullable: true
+        edition_name:
+          type: string
+          nullable: true
+        edition_color:
+          type: string
+          nullable: true
+        variant:
+          type: string
+          nullable: true
+        material:
+          type: string
+          nullable: true
+        production_quantity:
+          type: integer
+          nullable: true
+        production_number:
+          type: integer
+          nullable: true
+        packaging_type:
+          type: string
+          nullable: true
+        quantity:
+          type: integer
+        purchase_date:
+          type: string
+          nullable: true
+        purchase_price:
+          type: string
+          nullable: true
+        purchase_currency:
+          type: string
+        purchased_from:
+          type: string
+          nullable: true
+        vehicle_condition:
+          type: string
+          nullable: true
+        packaging_condition:
+          type: string
+          nullable: true
+        ownership_status:
+          $ref: '#/components/schemas/OwnershipStatus'
+        location_id:
+          type: string
+          format: uuid
+          nullable: true
+        location_name:
+          type: string
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+        reference_links:
+          type: string
+          description: JSON array string of external reference URLs.
+        custom_attributes:
+          type: string
+          description: JSON object string of custom attributes.
+        is_favourite:
+          type: boolean
+        archived_at:
+          type: string
+          nullable: true
+        short_code:
+          type: string
+          nullable: true
+        images:
+          type: array
+          items:
+            $ref: '#/components/schemas/CarImage'
+        tags:
+          type: array
+          items:
+            $ref: '#/components/schemas/TagSummary'
+        prev_id:
+          type: string
+          format: uuid
+          nullable: true
+        next_id:
+          type: string
+          format: uuid
+          nullable: true
+        created_at:
+          type: string
+        updated_at:
+          type: string
+
+    CollectionSummary:
+      type: object
+      required: [total_entries, total_quantity, favourites_count, archived_count]
+      properties:
+        total_entries:
+          type: integer
+        total_quantity:
+          type: integer
+        favourites_count:
+          type: integer
+        archived_count:
+          type: integer
+
+    CarListResponse:
+      type: object
+      required: [items, total, limit, offset, has_more, summary]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CarSummary'
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+        has_more:
+          type: boolean
+        next_cursor:
+          type: string
+          nullable: true
+        summary:
+          $ref: '#/components/schemas/CollectionSummary'
+
+    CreateCarRequest:
+      type: object
+      required: [vehicle_model, diecast_manufacturer_id]
+      properties:
+        vehicle_model:
+          type: string
+        diecast_manufacturer_id:
+          type: string
+          format: uuid
+        vehicle_manufacturer_id:
+          type: string
+          format: uuid
+          nullable: true
+        vehicle_generation:
+          type: string
+          nullable: true
+        vehicle_year:
+          type: integer
+          nullable: true
+        category_id:
+          type: string
+          format: uuid
+          nullable: true
+        colour:
+          type: string
+          nullable: true
+        livery:
+          type: string
+          nullable: true
+        country_of_origin:
+          type: string
+          nullable: true
+        scale_id:
+          type: string
+          format: uuid
+          nullable: true
+        series_id:
+          type: string
+          format: uuid
+          nullable: true
+        casting_number:
+          type: string
+          nullable: true
+        product_number:
+          type: string
+          nullable: true
+        release_year:
+          type: integer
+          nullable: true
+        edition_id:
+          type: string
+          format: uuid
+          nullable: true
+        variant:
+          type: string
+          nullable: true
+        material:
+          type: string
+          nullable: true
+        production_quantity:
+          type: integer
+          nullable: true
+        production_number:
+          type: integer
+          nullable: true
+        packaging_type:
+          type: string
+          nullable: true
+        quantity:
+          type: integer
+          nullable: true
+        purchase_date:
+          type: string
+          nullable: true
+        purchase_price:
+          type: string
+          nullable: true
+        purchase_currency:
+          type: string
+          nullable: true
+        purchased_from:
+          type: string
+          nullable: true
+        vehicle_condition:
+          type: string
+          nullable: true
+        packaging_condition:
+          type: string
+          nullable: true
+        ownership_status:
+          $ref: '#/components/schemas/OwnershipStatus'
+        location_id:
+          type: string
+          format: uuid
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+        reference_links:
+          type: string
+          nullable: true
+        custom_attributes:
+          type: string
+          nullable: true
+        is_favourite:
+          type: boolean
+          nullable: true
+        tag_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+          nullable: true
+
+    UpdateCarRequest:
+      type: object
+      properties:
+        vehicle_model:
+          type: string
+          nullable: true
+        diecast_manufacturer_id:
+          type: string
+          format: uuid
+          nullable: true
+        vehicle_manufacturer_id:
+          type: string
+          format: uuid
+          nullable: true
+        vehicle_generation:
+          type: string
+          nullable: true
+        vehicle_year:
+          type: integer
+          nullable: true
+        category_id:
+          type: string
+          format: uuid
+          nullable: true
+        colour:
+          type: string
+          nullable: true
+        livery:
+          type: string
+          nullable: true
+        country_of_origin:
+          type: string
+          nullable: true
+        scale_id:
+          type: string
+          format: uuid
+          nullable: true
+        series_id:
+          type: string
+          format: uuid
+          nullable: true
+        casting_number:
+          type: string
+          nullable: true
+        product_number:
+          type: string
+          nullable: true
+        release_year:
+          type: integer
+          nullable: true
+        edition_id:
+          type: string
+          format: uuid
+          nullable: true
+        variant:
+          type: string
+          nullable: true
+        material:
+          type: string
+          nullable: true
+        production_quantity:
+          type: integer
+          nullable: true
+        production_number:
+          type: integer
+          nullable: true
+        packaging_type:
+          type: string
+          nullable: true
+        quantity:
+          type: integer
+          nullable: true
+        purchase_date:
+          type: string
+          nullable: true
+        purchase_price:
+          type: string
+          nullable: true
+        purchase_currency:
+          type: string
+          nullable: true
+        purchased_from:
+          type: string
+          nullable: true
+        vehicle_condition:
+          type: string
+          nullable: true
+        packaging_condition:
+          type: string
+          nullable: true
+        ownership_status:
+          $ref: '#/components/schemas/OwnershipStatus'
+        location_id:
+          type: string
+          format: uuid
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+        reference_links:
+          type: string
+          nullable: true
+        custom_attributes:
+          type: string
+          nullable: true
+        is_favourite:
+          type: boolean
+          nullable: true
+        tag_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+          nullable: true
+
+    FavouriteRequest:
+      type: object
+      required: [is_favourite]
+      properties:
+        is_favourite:
+          type: boolean
+
+    UpdateImageRequest:
+      type: object
+      properties:
+        is_primary:
+          type: boolean
+          nullable: true
+        sort_order:
+          type: integer
+          nullable: true
+
+    ReorderImagesRequest:
+      type: object
+      required: [image_ids]
+      properties:
+        image_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+
+    VehicleManufacturer:
+      type: object
+      required: [id, name, car_count]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        country:
+          type: string
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+        car_count:
+          type: integer
+
+    CreateVehicleManufacturerRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        country:
+          type: string
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+
+    DiecastManufacturer:
+      type: object
+      required: [id, name, car_count]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        country:
+          type: string
+          nullable: true
+        website:
+          type: string
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+        car_count:
+          type: integer
+
+    CreateDiecastManufacturerRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        country:
+          type: string
+          nullable: true
+        website:
+          type: string
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+
+    Series:
+      type: object
+      required: [id, diecast_manufacturer_id, diecast_manufacturer_name, name, car_count]
+      properties:
+        id:
+          type: string
+          format: uuid
+        diecast_manufacturer_id:
+          type: string
+          format: uuid
+        diecast_manufacturer_name:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+          nullable: true
+        car_count:
+          type: integer
+
+    CreateSeriesRequest:
+      type: object
+      required: [diecast_manufacturer_id, name]
+      properties:
+        diecast_manufacturer_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+          nullable: true
+
+    Scale:
+      type: object
+      required: [id, label, sort_order, car_count]
+      properties:
+        id:
+          type: string
+          format: uuid
+        label:
+          type: string
+        sort_order:
+          type: integer
+        car_count:
+          type: integer
+
+    CreateScaleRequest:
+      type: object
+      required: [label]
+      properties:
+        label:
+          type: string
+        sort_order:
+          type: integer
+          nullable: true
+
+    Edition:
+      type: object
+      required: [id, name, slug, is_system, car_count]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        slug:
+          type: string
+        color:
+          type: string
+          nullable: true
+        is_system:
+          type: boolean
+        car_count:
+          type: integer
+
+    CreateEditionRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        color:
+          type: string
+          nullable: true
+
+    Category:
+      type: object
+      required: [id, name, car_count]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        car_count:
+          type: integer
+
+    CreateCategoryRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+
+    CreateTagRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        color:
+          type: string
+          nullable: true
+
+    LocationSummary:
+      type: object
+      required: [id, name, location_type, car_count, total_car_count, image_count]
+      properties:
+        id:
+          type: string
+          format: uuid
+        parent_id:
+          type: string
+          format: uuid
+          nullable: true
+        name:
+          type: string
+        location_type:
+          type: string
+          enum: [room, cabinet, shelf, drawer, box, display_case, custom]
+        description:
+          type: string
+          nullable: true
+        capacity:
+          type: integer
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+        short_code:
+          type: string
+          nullable: true
+        car_count:
+          type: integer
+        total_car_count:
+          type: integer
+        primary_image_id:
+          type: string
+          format: uuid
+          nullable: true
+        image_count:
+          type: integer
+
+    LocationAncestor:
+      type: object
+      required: [id, name, location_type]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        location_type:
+          type: string
+
+    LocationImage:
+      type: object
+      required:
+        [
+          id,
+          location_id,
+          original_url,
+          thumb_url,
+          mime_type,
+          byte_size,
+          sort_order,
+          is_primary,
+          created_at,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        location_id:
+          type: string
+          format: uuid
+        original_url:
+          type: string
+        thumb_url:
+          type: string
+        mime_type:
+          type: string
+        byte_size:
+          type: integer
+        width:
+          type: integer
+          nullable: true
+        height:
+          type: integer
+          nullable: true
+        sort_order:
+          type: integer
+        is_primary:
+          type: boolean
+        created_at:
+          type: string
+
+    LocationDetail:
+      type: object
+      required: [id, name, location_type, car_count, total_car_count, ancestors, children, images]
+      properties:
+        id:
+          type: string
+          format: uuid
+        parent_id:
+          type: string
+          format: uuid
+          nullable: true
+        name:
+          type: string
+        location_type:
+          type: string
+          enum: [room, cabinet, shelf, drawer, box, display_case, custom]
+        description:
+          type: string
+          nullable: true
+        capacity:
+          type: integer
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+        short_code:
+          type: string
+          nullable: true
+        car_count:
+          type: integer
+        total_car_count:
+          type: integer
+        ancestors:
+          type: array
+          items:
+            $ref: '#/components/schemas/LocationAncestor'
+        children:
+          type: array
+          items:
+            $ref: '#/components/schemas/LocationSummary'
+        images:
+          type: array
+          items:
+            $ref: '#/components/schemas/LocationImage'
+
+    LocationOverviewStats:
+      type: object
+      required: [total_locations, assigned_cars, unassigned_cars]
+      properties:
+        total_locations:
+          type: integer
+        assigned_cars:
+          type: integer
+        unassigned_cars:
+          type: integer
+
+    CreateLocationRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        parent_id:
+          type: string
+          format: uuid
+          nullable: true
+        location_type:
+          type: string
+          enum: [room, cabinet, shelf, drawer, box, display_case, custom]
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        capacity:
+          type: integer
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+        short_code:
+          type: string
+          nullable: true
+
+    UpdateLocationRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          nullable: true
+        parent_id:
+          type: string
+          nullable: true
+        location_type:
+          type: string
+          enum: [room, cabinet, shelf, drawer, box, display_case, custom]
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        capacity:
+          type: integer
+          nullable: true
+        clear_capacity:
+          type: boolean
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+        short_code:
+          type: string
+          nullable: true
+
+    QrPayload:
+      type: object
+      required: [kind, id, name, url_path]
+      properties:
+        kind:
+          type: string
+          enum: [car, location]
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        short_code:
+          type: string
+          nullable: true
+        url_path:
+          type: string
+
+    AiStatusResponse:
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+        model:
+          type: string
+          nullable: true
+
+    CarIdentifyResponse:
+      type: object
+      required: [model_used]
+      properties:
+        vehicle_manufacturer:
+          type: string
+          nullable: true
+        vehicle_model:
+          type: string
+          nullable: true
+        vehicle_generation:
+          type: string
+          nullable: true
+        vehicle_year:
+          type: integer
+          nullable: true
+        category:
+          type: string
+          nullable: true
+        colour:
+          type: string
+          nullable: true
+        livery:
+          type: string
+          nullable: true
+        country_of_origin:
+          type: string
+          nullable: true
+        diecast_manufacturer:
+          type: string
+          nullable: true
+        scale:
+          type: string
+          nullable: true
+        series:
+          type: string
+          nullable: true
+        casting_number:
+          type: string
+          nullable: true
+        product_number:
+          type: string
+          nullable: true
+        release_year:
+          type: integer
+          nullable: true
+        edition:
+          type: string
+          nullable: true
+        variant:
+          type: string
+          nullable: true
+        material:
+          type: string
+          nullable: true
+        packaging_type:
+          type: string
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+        confidence:
+          type: string
+          nullable: true
+        matched_vehicle_manufacturer_id:
+          type: string
+          format: uuid
+          nullable: true
+        matched_diecast_manufacturer_id:
+          type: string
+          format: uuid
+          nullable: true
+        matched_scale_id:
+          type: string
+          format: uuid
+          nullable: true
+        matched_series_id:
+          type: string
+          format: uuid
+          nullable: true
+        matched_edition_id:
+          type: string
+          format: uuid
+          nullable: true
+        matched_category_id:
+          type: string
+          format: uuid
+          nullable: true
+        model_used:
+          type: string
+
+    SettingsResponse:
+      type: object
+      required: [defaultCurrency, collectionView, galleryDensity]
+      properties:
+        defaultCurrency:
+          type: string
+        collectionView:
+          type: string
+          enum: [gallery, list, table, grouped]
+        galleryDensity:
+          type: string
+          enum: [compact, comfortable, large]
+
+    UpdateSettingsRequest:
+      type: object
+      properties:
+        defaultCurrency:
+          type: string
+          nullable: true
+        collectionView:
+          type: string
+          enum: [gallery, list, table, grouped]
+          nullable: true
+        galleryDensity:
+          type: string
+          enum: [compact, comfortable, large]
+          nullable: true
+
+    CustomAttributeType:
+      type: string
+      enum: [text, number, boolean, date, single_select, multi_select]
+
+    CustomAttributeDefinition:
+      type: object
+      required: [id, key, label, value_type, options, is_required, sort_order]
+      properties:
+        id:
+          type: string
+          format: uuid
+        key:
+          type: string
+        label:
+          type: string
+        value_type:
+          $ref: '#/components/schemas/CustomAttributeType'
+        options:
+          type: array
+          items:
+            type: string
+        is_required:
+          type: boolean
+        sort_order:
+          type: integer
+
+    CreateCustomAttributeRequest:
+      type: object
+      required: [key, label, value_type]
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        value_type:
+          $ref: '#/components/schemas/CustomAttributeType'
+        options:
+          type: array
+          items:
+            type: string
+          nullable: true
+        is_required:
+          type: boolean
+          nullable: true
+        sort_order:
+          type: integer
+          nullable: true
+
+    UpdateCustomAttributeRequest:
+      type: object
+      properties:
+        label:
+          type: string
+          nullable: true
+        options:
+          type: array
+          items:
+            type: string
+          nullable: true
+        is_required:
+          type: boolean
+          nullable: true
+        sort_order:
+          type: integer
+          nullable: true
+
+    SmartCollection:
+      type: object
+      required: [id, name, filters, is_favourite, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+          nullable: true
+        filters:
+          type: string
+          description: JSON object string describing dynamic collection filter parameters.
+        is_favourite:
+          type: boolean
+        created_at:
+          type: string
+        updated_at:
+          type: string
+
+    CreateSmartCollectionRequest:
+      type: object
+      required: [name, filters]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+          nullable: true
+        filters:
+          type: string
+        is_favourite:
+          type: boolean
+          nullable: true
+
+    UpdateSmartCollectionRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        filters:
+          type: string
+          nullable: true
+        is_favourite:
+          type: boolean
+          nullable: true
+
+    BulkAction:
+      type: string
+      enum: [delete, archive, restore, add_tags, remove_tags, update_fields]
+
+    BulkCarsRequest:
+      type: object
+      required: [action, car_ids]
+      properties:
+        action:
+          $ref: '#/components/schemas/BulkAction'
+        car_ids:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            type: string
+            format: uuid
+        tag_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+          nullable: true
+        diecast_manufacturer_id:
+          type: string
+          format: uuid
+          nullable: true
+        vehicle_manufacturer_id:
+          type: string
+          format: uuid
+          nullable: true
+        series_id:
+          type: string
+          format: uuid
+          nullable: true
+        scale_id:
+          type: string
+          format: uuid
+          nullable: true
+        edition_id:
+          type: string
+          format: uuid
+          nullable: true
+        category_id:
+          type: string
+          format: uuid
+          nullable: true
+        location_id:
+          type: string
+          format: uuid
+          nullable: true
+        ownership_status:
+          $ref: '#/components/schemas/OwnershipStatus'
+        is_favourite:
+          type: boolean
+          nullable: true
+
+    BulkCarsResponse:
+      type: object
+      required: [affected, action, errors]
+      properties:
+        affected:
+          type: integer
+        action:
+          type: string
+        errors:
+          type: array
+          items:
+            type: string
+
+    MergeRequest:
+      type: object
+      required: [source_id, target_id]
+      properties:
+        source_id:
+          type: string
+          format: uuid
+        target_id:
+          type: string
+          format: uuid
+
+    UpdateVehicleManufacturerRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          nullable: true
+        country:
+          type: string
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+
+    UpdateDiecastManufacturerRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          nullable: true
+        country:
+          type: string
+          nullable: true
+        website:
+          type: string
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+
+    UpdateSeriesRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          nullable: true
+        description:
+          type: string
+          nullable: true
+
+    UpdateScaleRequest:
+      type: object
+      properties:
+        label:
+          type: string
+          nullable: true
+        sort_order:
+          type: integer
+          nullable: true
+
+    UpdateEditionRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          nullable: true
+        color:
+          type: string
+          nullable: true
+
+    UpdateCategoryRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          nullable: true
+
+    UpdateTagRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          nullable: true
+        color:
+          type: string
+          nullable: true
+
+paths:
+  /api/health:
+    get:
+      operationId: getHealth
+      security: []
+      responses:
+        '200':
+          description: Service healthy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/me:
+    get:
+      operationId: getMe
+      responses:
+        '200':
+          description: Current authenticated identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/cars:
+    get:
+      operationId: listCars
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: vehicle_manufacturer_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: diecast_manufacturer_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: scale_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: series_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: edition_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: category_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: location_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: include_descendants
+          in: query
+          schema: { type: boolean }
+        - name: unassigned
+          in: query
+          schema: { type: boolean }
+        - name: tag_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: colour
+          in: query
+          schema: { type: string }
+        - name: vehicle_condition
+          in: query
+          schema: { type: string }
+        - name: packaging_condition
+          in: query
+          schema: { type: string }
+        - name: ownership_status
+          in: query
+          schema: { $ref: '#/components/schemas/OwnershipStatus' }
+        - name: release_year
+          in: query
+          schema: { type: integer }
+        - name: purchase_date_from
+          in: query
+          schema: { type: string }
+        - name: purchase_date_to
+          in: query
+          schema: { type: string }
+        - name: is_favourite
+          in: query
+          schema: { type: boolean }
+        - name: include_archived
+          in: query
+          schema: { type: boolean }
+        - name: archived_only
+          in: query
+          schema: { type: boolean }
+        - name: has_images
+          in: query
+          schema: { type: boolean }
+        - name: sort
+          in: query
+          schema: { $ref: '#/components/schemas/SortOption' }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: Paginated car collection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CarListResponse'
+        '400':
+          description: Invalid query parameter
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    post:
+      operationId: createCar
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCarRequest'
+      responses:
+        '201':
+          description: Car created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CarDetail'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/cars/duplicates:
+    get:
+      operationId: findDuplicateCars
+      parameters:
+        - name: vehicle_model
+          in: query
+          required: true
+          schema: { type: string }
+        - name: diecast_manufacturer_id
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+        - name: vehicle_manufacturer_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: scale_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: casting_number
+          in: query
+          schema: { type: string }
+        - name: colour
+          in: query
+          schema: { type: string }
+        - name: exclude_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Potential duplicate entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CarSummary'
+
+  /api/cars/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    get:
+      operationId: getCar
+      responses:
+        '200':
+          description: Car detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CarDetail'
+        '404':
+          description: Car not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      operationId: updateCar
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCarRequest'
+      responses:
+        '200':
+          description: Car updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CarDetail'
+    delete:
+      operationId: deleteCar
+      responses:
+        '204':
+          description: Car permanently deleted
+        '404':
+          description: Car not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/cars/bulk:
+    post:
+      operationId: bulkCars
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BulkCarsRequest'
+      responses:
+        '200':
+          description: Bulk operation completed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BulkCarsResponse'
+        '422':
+          description: Invalid bulk request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/cars/{id}/related:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    get:
+      operationId: getRelatedCars
+      responses:
+        '200':
+          description: Related variants of this car
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CarSummary'
+        '404':
+          description: Car not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/cars/{id}/duplicate:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    post:
+      operationId: duplicateCar
+      responses:
+        '201':
+          description: Car duplicated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CarDetail'
+
+  /api/cars/{id}/favourite:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    post:
+      operationId: setCarFavourite
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FavouriteRequest'
+      responses:
+        '200':
+          description: Favourite status updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CarDetail'
+
+  /api/cars/{id}/archive:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    post:
+      operationId: archiveCar
+      responses:
+        '200':
+          description: Car archived
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CarDetail'
+
+  /api/cars/{id}/restore:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    post:
+      operationId: restoreCar
+      responses:
+        '200':
+          description: Car restored from archive
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CarDetail'
+
+  /api/cars/{id}/images:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    post:
+      operationId: uploadCarImage
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                is_primary:
+                  type: string
+      responses:
+        '201':
+          description: Image uploaded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CarImage'
+
+  /api/cars/{id}/images/reorder:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    put:
+      operationId: reorderCarImages
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReorderImagesRequest'
+      responses:
+        '200':
+          description: Images reordered
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CarImage'
+
+  /api/cars/{id}/images/{imageId}:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+      - $ref: '#/components/parameters/ImageIdParam'
+    patch:
+      operationId: updateCarImage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateImageRequest'
+      responses:
+        '200':
+          description: Image metadata updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CarImage'
+    delete:
+      operationId: deleteCarImage
+      responses:
+        '204':
+          description: Image deleted
+
+  /api/media/cars/{imageId}/original:
+    parameters:
+      - $ref: '#/components/parameters/ImageIdParam'
+    get:
+      operationId: getCarImageOriginal
+      responses:
+        '200':
+          description: Original image bytes
+          content:
+            image/*:
+              schema:
+                type: string
+                format: binary
+
+  /api/media/cars/{imageId}/thumb:
+    parameters:
+      - $ref: '#/components/parameters/ImageIdParam'
+    get:
+      operationId: getCarImageThumb
+      responses:
+        '200':
+          description: Thumbnail JPEG bytes
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+
+  /api/manufacturers/vehicles:
+    get:
+      operationId: listVehicleManufacturers
+      responses:
+        '200':
+          description: Vehicle manufacturers
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/VehicleManufacturer'
+    post:
+      operationId: createVehicleManufacturer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateVehicleManufacturerRequest'
+      responses:
+        '201':
+          description: Vehicle manufacturer created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VehicleManufacturer'
+
+  /api/manufacturers/diecast:
+    get:
+      operationId: listDiecastManufacturers
+      responses:
+        '200':
+          description: Diecast manufacturers
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DiecastManufacturer'
+    post:
+      operationId: createDiecastManufacturer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDiecastManufacturerRequest'
+      responses:
+        '201':
+          description: Diecast manufacturer created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiecastManufacturer'
+
+  /api/series:
+    get:
+      operationId: listSeries
+      parameters:
+        - name: diecast_manufacturer_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Product series list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Series'
+    post:
+      operationId: createSeries
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSeriesRequest'
+      responses:
+        '201':
+          description: Series created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Series'
+
+  /api/scales:
+    get:
+      operationId: listScales
+      responses:
+        '200':
+          description: Scale list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Scale'
+    post:
+      operationId: createScale
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateScaleRequest'
+      responses:
+        '201':
+          description: Scale created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Scale'
+
+  /api/editions:
+    get:
+      operationId: listEditions
+      responses:
+        '200':
+          description: Editions list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Edition'
+    post:
+      operationId: createEdition
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEditionRequest'
+      responses:
+        '201':
+          description: Edition created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Edition'
+
+  /api/categories:
+    get:
+      operationId: listCategories
+      responses:
+        '200':
+          description: Categories list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Category'
+    post:
+      operationId: createCategory
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCategoryRequest'
+      responses:
+        '201':
+          description: Category created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Category'
+
+  /api/tags:
+    get:
+      operationId: listTags
+      responses:
+        '200':
+          description: Tags list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TagSummary'
+    post:
+      operationId: createTag
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTagRequest'
+      responses:
+        '201':
+          description: Tag created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TagSummary'
+
+  /api/locations:
+    get:
+      operationId: listLocations
+      responses:
+        '200':
+          description: Storage locations summary list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/LocationSummary'
+    post:
+      operationId: createLocation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateLocationRequest'
+      responses:
+        '201':
+          description: Location created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocationDetail'
+
+  /api/settings:
+    get:
+      operationId: getSettings
+      responses:
+        '200':
+          description: Application settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettingsResponse'
+    patch:
+      operationId: updateSettings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSettingsRequest'
+      responses:
+        '200':
+          description: Updated settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettingsResponse'
+
+  /api/custom-attributes:
+    get:
+      operationId: listCustomAttributes
+      responses:
+        '200':
+          description: Custom attribute definitions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CustomAttributeDefinition'
+    post:
+      operationId: createCustomAttribute
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCustomAttributeRequest'
+      responses:
+        '201':
+          description: Custom attribute definition created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomAttributeDefinition'
+
+  /api/custom-attributes/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    patch:
+      operationId: updateCustomAttribute
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCustomAttributeRequest'
+      responses:
+        '200':
+          description: Custom attribute definition updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomAttributeDefinition'
+    delete:
+      operationId: deleteCustomAttribute
+      responses:
+        '204':
+          description: Custom attribute definition deleted
+
+  /api/smart-collections:
+    get:
+      operationId: listSmartCollections
+      responses:
+        '200':
+          description: Saved smart collections
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SmartCollection'
+    post:
+      operationId: createSmartCollection
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSmartCollectionRequest'
+      responses:
+        '201':
+          description: Smart collection created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SmartCollection'
+
+  /api/smart-collections/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    get:
+      operationId: getSmartCollection
+      responses:
+        '200':
+          description: Smart collection detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SmartCollection'
+    patch:
+      operationId: updateSmartCollection
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSmartCollectionRequest'
+      responses:
+        '200':
+          description: Smart collection updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SmartCollection'
+    delete:
+      operationId: deleteSmartCollection
+      responses:
+        '204':
+          description: Smart collection deleted
+
+  /api/manufacturers/vehicles/merge:
+    post:
+      operationId: mergeVehicleManufacturers
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MergeRequest'
+      responses:
+        '200':
+          description: Merged vehicle manufacturer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VehicleManufacturer'
+
+  /api/manufacturers/vehicles/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    patch:
+      operationId: updateVehicleManufacturer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateVehicleManufacturerRequest'
+      responses:
+        '200':
+          description: Updated vehicle manufacturer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VehicleManufacturer'
+    delete:
+      operationId: deleteVehicleManufacturer
+      responses:
+        '204':
+          description: Deleted vehicle manufacturer
+        '409':
+          description: Still in use
+
+  /api/manufacturers/diecast/merge:
+    post:
+      operationId: mergeDiecastManufacturers
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MergeRequest'
+      responses:
+        '200':
+          description: Merged diecast manufacturer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiecastManufacturer'
+
+  /api/manufacturers/diecast/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    patch:
+      operationId: updateDiecastManufacturer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDiecastManufacturerRequest'
+      responses:
+        '200':
+          description: Updated diecast manufacturer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiecastManufacturer'
+    delete:
+      operationId: deleteDiecastManufacturer
+      responses:
+        '204':
+          description: Deleted diecast manufacturer
+        '409':
+          description: Still in use
+
+  /api/series/merge:
+    post:
+      operationId: mergeSeries
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MergeRequest'
+      responses:
+        '200':
+          description: Merged series
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Series'
+
+  /api/series/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    patch:
+      operationId: updateSeries
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSeriesRequest'
+      responses:
+        '200':
+          description: Updated series
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Series'
+    delete:
+      operationId: deleteSeries
+      responses:
+        '204':
+          description: Deleted series
+        '409':
+          description: Still in use
+
+  /api/scales/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    patch:
+      operationId: updateScale
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateScaleRequest'
+      responses:
+        '200':
+          description: Updated scale
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Scale'
+    delete:
+      operationId: deleteScale
+      responses:
+        '204':
+          description: Deleted scale
+        '409':
+          description: Still in use
+
+  /api/editions/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    patch:
+      operationId: updateEdition
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateEditionRequest'
+      responses:
+        '200':
+          description: Updated edition
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Edition'
+    delete:
+      operationId: deleteEdition
+      responses:
+        '204':
+          description: Deleted edition
+        '409':
+          description: Still in use
+
+  /api/categories/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    patch:
+      operationId: updateCategory
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCategoryRequest'
+      responses:
+        '200':
+          description: Updated category
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Category'
+    delete:
+      operationId: deleteCategory
+      responses:
+        '204':
+          description: Deleted category
+        '409':
+          description: Still in use
+
+  /api/tags/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    patch:
+      operationId: updateTag
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateTagRequest'
+      responses:
+        '200':
+          description: Updated tag
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TagSummary'
+    delete:
+      operationId: deleteTag
+      responses:
+        '204':
+          description: Deleted tag
+
+  /api/locations/stats:
+    get:
+      operationId: getLocationStats
+      responses:
+        '200':
+          description: Storage overview statistics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocationOverviewStats'
+
+  /api/locations/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    get:
+      operationId: getLocation
+      responses:
+        '200':
+          description: Location detail with ancestors, children, images, and counts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocationDetail'
+        '404':
+          description: Location not found
+    patch:
+      operationId: updateLocation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateLocationRequest'
+      responses:
+        '200':
+          description: Location updated or moved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocationDetail'
+        '422':
+          description: Validation or hierarchy cycle error
+    delete:
+      operationId: deleteLocation
+      parameters:
+        - name: unassign_cars
+          in: query
+          schema: { type: boolean }
+      responses:
+        '204':
+          description: Location deleted
+        '409':
+          description: Location contains children or assigned cars
+
+  /api/locations/{id}/cars:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    get:
+      operationId: listLocationCars
+      parameters:
+        - name: include_descendants
+          in: query
+          schema: { type: boolean }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: sort
+          in: query
+          schema: { $ref: '#/components/schemas/SortOption' }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: Cars stored in location (and optionally descendants)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CarListResponse'
+
+  /api/locations/{id}/images:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    post:
+      operationId: uploadLocationImage
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                is_primary:
+                  type: string
+      responses:
+        '201':
+          description: Location image uploaded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocationImage'
+
+  /api/locations/{id}/images/{imageId}:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+      - name: imageId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      operationId: updateLocationImage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateImageRequest'
+      responses:
+        '200':
+          description: Location image updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocationImage'
+    delete:
+      operationId: deleteLocationImage
+      responses:
+        '204':
+          description: Location image deleted
+
+  /api/locations/{id}/qr:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    get:
+      operationId: getLocationQr
+      responses:
+        '200':
+          description: QR code payload for location
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QrPayload'
+
+  /api/cars/{id}/qr:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    get:
+      operationId: getCarQr
+      responses:
+        '200':
+          description: QR code payload for car
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QrPayload'
+
+  /api/media/locations/{imageId}/original:
+    parameters:
+      - name: imageId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: getLocationImageOriginal
+      responses:
+        '200':
+          description: Original location image binary
+
+  /api/media/locations/{imageId}/thumb:
+    parameters:
+      - name: imageId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: getLocationImageThumb
+      responses:
+        '200':
+          description: Thumbnail location image JPEG
+
+  /api/lookup/{code}:
+    parameters:
+      - name: code
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      operationId: lookupCode
+      responses:
+        '200':
+          description: Resolved car or location payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QrPayload'
+        '404':
+          description: Not found
+
+  /api/ai/status:
+    get:
+      operationId: getAiStatus
+      responses:
+        '200':
+          description: AI vision configuration status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiStatusResponse'
+
+  /api/cars/identify:
+    post:
+      operationId: identifyCar
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description: Extracted diecast car metadata and matched reference IDs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CarIdentifyResponse'
+        '502':
+          description: AI vision provider error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: AI vision not configured on server
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'

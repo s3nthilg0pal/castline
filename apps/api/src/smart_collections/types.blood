@@ -1,0 +1,30 @@
+namespace castline_api
+
+// DTOs for saved dynamic smart collections.
+
+@derive(sql.Row, std.Json, std.Eq, std.Show)
+pub struct SmartCollectionDto {
+    pub id: str,
+    pub name: str,
+    pub description: Option<str>,
+    pub filters: str,
+    pub is_favourite: bool,
+    pub created_at: str,
+    pub updated_at: str,
+}
+
+@derive(std.Json)
+pub struct CreateSmartCollectionReq {
+    pub name: str,
+    pub description: Option<str> = .None,
+    pub filters: str,
+    pub is_favourite: Option<bool> = .None,
+}
+
+@derive(std.Json)
+pub struct UpdateSmartCollectionReq {
+    pub name: Option<str> = .None,
+    pub description: Option<str> = .None,
+    pub filters: Option<str> = .None,
+    pub is_favourite: Option<bool> = .None,
+}

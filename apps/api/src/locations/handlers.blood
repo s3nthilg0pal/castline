@@ -1,0 +1,834 @@
+namespace castline_api
+
+// Hierarchical storage location CRUD, subtree car counts, cycle prevention,
+// location media, QR code payload generation, and short-code lookup.
+
+pub fn is_valid_location_type(s: str) -> bool {
+    s == "room"
+        || s == "cabinet"
+        || s == "shelf"
+        || s == "drawer"
+        || s == "box"
+        || s == "display_case"
+        || s == "custom"
+}
+
+pub fn qr_url_path(kind: str, id: str) -> str {
+    if kind == "location" {
+        "/storage/$id"
+    } else {
+        "/cars/$id"
+    }
+}
+
+fn generate_short_code(prefix: str) -> str needs { std.sys.Random } {
+    let bytes = std.sys.Random.bytes(3) catch {
+        std.os.Errno { .. } => return "",
+    }
+    let hex_low = std.enc.hex_str(bytes.view_of())
+    let out = std.bytes.Bytes.new()
+    for i in 0..hex_low.len() {
+        let b = hex_low.byte(i)
+        if b >= 'a' && b <= 'z' {
+            out.push_byte(b - 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    let hex = std.text.from_utf8(out.into_vec()) catch {
+        std.Malformed { .. } => hex_low,
+    }
+    "$prefix-$hex"
+}
+
+fn location_image_row_to_dto(r: LocationImageRow) -> LocationImageDto {
+    let id = r.id.clone()
+    LocationImageDto {
+        id: id.clone(),
+        location_id: r.location_id.clone(),
+        original_url: "/api/media/locations/$id/original",
+        thumb_url: "/api/media/locations/$id/thumb",
+        mime_type: r.mime_type.clone(),
+        byte_size: r.byte_size,
+        width: r.width,
+        height: r.height,
+        sort_order: r.sort_order,
+        is_primary: r.is_primary,
+        created_at: r.created_at.clone(),
+    }
+}
+
+fn list_location_images(location_id: str) -> Vec<LocationImageDto> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"""
+SELECT id::text AS id, location_id::text AS location_id, storage_key, thumb_key, mime_type,
+       byte_size, width, height, sort_order, is_primary, created_at::text AS created_at
+FROM location_images
+WHERE location_id = CAST($location_id AS uuid)
+ORDER BY sort_order ASC, created_at ASC
+""".query_as<LocationImageRow>()?
+    let out: Vec<LocationImageDto> = Vec.with_capacity<LocationImageDto>(rows.len())
+    for i in 0..rows.len() {
+        let .Some(r) = rows.get_view(i) else { continue }
+        out.push(location_image_row_to_dto(r))
+    }
+    out
+}
+
+fn list_location_summaries_sql() -> Vec<LocationSummaryDto> needs { sql.Db } fails { sql.Error } {
+    sql"""
+WITH RECURSIVE tree AS (
+    SELECT l.id AS root_id, l.id AS node_id
+    FROM locations l
+    UNION ALL
+    SELECT t.root_id, c.id AS node_id
+    FROM tree t
+    INNER JOIN locations c ON c.parent_id = t.node_id
+),
+direct_counts AS (
+    SELECT location_id, count(*)::bigint AS cnt
+    FROM cars
+    WHERE archived_at IS NULL AND location_id IS NOT NULL
+    GROUP BY location_id
+),
+subtree_counts AS (
+    SELECT t.root_id AS location_id, coalesce(sum(dc.cnt), 0)::bigint AS total_cnt
+    FROM tree t
+    LEFT JOIN direct_counts dc ON dc.location_id = t.node_id
+    GROUP BY t.root_id
+)
+SELECT l.id::text AS id,
+       l.parent_id::text AS parent_id,
+       l.name,
+       l.location_type,
+       l.description,
+       l.capacity,
+       l.notes,
+       l.short_code,
+       coalesce(dc.cnt, 0)::bigint AS car_count,
+       coalesce(sc.total_cnt, 0)::bigint AS total_car_count,
+       pimg.id::text AS primary_image_id,
+       coalesce(imgc.cnt, 0)::bigint AS image_count
+FROM locations l
+LEFT JOIN direct_counts dc ON dc.location_id = l.id
+LEFT JOIN subtree_counts sc ON sc.location_id = l.id
+LEFT JOIN LATERAL (
+    SELECT li.id FROM location_images li
+    WHERE li.location_id = l.id
+    ORDER BY li.is_primary DESC, li.sort_order ASC, li.created_at ASC
+    LIMIT 1
+) pimg ON TRUE
+LEFT JOIN LATERAL (
+    SELECT count(*) AS cnt FROM location_images li WHERE li.location_id = l.id
+) imgc ON TRUE
+ORDER BY lower(l.name) ASC
+""".query_as<LocationSummaryDto>()?
+}
+
+fn load_location_detail(id: str) -> Option<LocationDetailDto> needs { sql.Db } fails { sql.Error } {
+    let all = list_location_summaries_sql()?
+    let found_idx: Option<u64> = .None
+    let children: Vec<LocationSummaryDto> = []
+    for i in 0..all.len() {
+        let .Some(item) = all.get_view(i) else { continue }
+        if item.id == id {
+            found_idx = .Some(i)
+        } else if item.parent_id is .Some(pid) {
+            if pid == id {
+                let .Some(ch) = all.get_cloned(i) else { continue }
+                children.push(move ch)
+            }
+        }
+    }
+    let .Some(idx) = found_idx else { return .None }
+    let .Some(cur) = all.get_cloned(idx) else { return .None }
+
+    let ancestors_desc = sql"""
+WITH RECURSIVE anc AS (
+    SELECT l.id, l.parent_id, l.name, l.location_type, 0 AS depth
+    FROM locations l
+    WHERE l.id = CAST($id AS uuid)
+    UNION ALL
+    SELECT p.id, p.parent_id, p.name, p.location_type, a.depth + 1
+    FROM locations p
+    INNER JOIN anc a ON p.id = a.parent_id
+)
+SELECT id::text AS id, name, location_type
+FROM anc
+WHERE depth > 0
+ORDER BY depth DESC
+""".query_as<LocationAncestorDto>()?
+
+    let images = list_location_images(id)?
+
+    .Some(LocationDetailDto {
+        id: cur.id,
+        parent_id: cur.parent_id,
+        name: cur.name,
+        location_type: cur.location_type,
+        description: cur.description,
+        capacity: cur.capacity,
+        notes: cur.notes,
+        short_code: cur.short_code,
+        car_count: cur.car_count,
+        total_car_count: cur.total_car_count,
+        ancestors: ancestors_desc,
+        children: children,
+        images: images,
+    })
+}
+
+fn would_create_cycle(loc_id: str, new_parent_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if loc_id == new_parent_id {
+        return true
+    }
+    let hit = sql"""
+WITH RECURSIVE anc AS (
+    SELECT id, parent_id FROM locations WHERE id = CAST($new_parent_id AS uuid)
+    UNION ALL
+    SELECT l.id, l.parent_id FROM locations l INNER JOIN anc a ON l.id = a.parent_id
+)
+SELECT id::text AS id FROM anc WHERE id = CAST($loc_id AS uuid) LIMIT 1
+""".query_opt<IdRow>()?
+    hit.is_some()
+}
+
+pub fn handle_list_locations(req_id: str) -> http.Response needs { sql.Db } {
+    let rows = list_location_summaries_sql() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, rows)
+}
+
+pub fn handle_location_stats(req_id: str) -> http.Response needs { sql.Db } {
+    let stats = sql"""
+SELECT (SELECT count(*)::bigint FROM locations) AS total_locations,
+       (SELECT count(*)::bigint FROM cars WHERE archived_at IS NULL AND location_id IS NOT NULL) AS assigned_cars,
+       (SELECT count(*)::bigint FROM cars WHERE archived_at IS NULL AND location_id IS NULL) AS unassigned_cars
+""".query_one<LocationOverviewStatsDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, stats)
+}
+
+pub fn handle_get_location(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "location id must be a valid UUID", req_id)
+    }
+    let found = load_location_detail(id) catch { err => return map_sql_error(err, req_id) }
+    match found {
+        .Some(loc) => http.Response.json(200, loc),
+        .None => json_error(404, "not_found", "location not found", req_id),
+    }
+}
+
+pub fn handle_create_location(req: http.Request, req_id: str) -> http.Response needs { sql.Db, std.sys.Random } {
+    let body = decode_json_body<CreateLocationReq>(req, req_id) catch { res => return res }
+    let name = body.name.trim()
+    if name.is_empty() {
+        return json_error(422, "validation_error", "location name is required", req_id)
+    }
+    let loc_type = match body.location_type {
+        .Some(t) => {
+            let tt = t.trim()
+            if tt.is_empty() { "custom" } else { tt }
+        },
+        .None => "custom",
+    }
+    if !is_valid_location_type(loc_type) {
+        return json_error(422, "validation_error", "invalid location_type", req_id)
+    }
+    let parent_id: Option<str> = match body.parent_id {
+        .Some(p) => {
+            let pt = p.trim()
+            if pt.is_empty() {
+                .None
+            } else if !is_valid_uuid(pt) {
+                return json_error(422, "validation_error", "parent_id must be a valid UUID", req_id)
+            } else {
+                .Some(pt)
+            }
+        },
+        .None => .None,
+    }
+    if parent_id is .Some(pid) {
+        let p_exists = sql"SELECT id::text AS id FROM locations WHERE id = CAST($pid AS uuid)".query_opt<IdRow>() catch {
+            err => return map_sql_error(err, req_id),
+        }
+        if p_exists.is_none() {
+            return json_error(404, "not_found", "parent location not found", req_id)
+        }
+    }
+    let cap_opt: Option<i64> = match body.capacity {
+        .Some(c) => {
+            if c < 0 {
+                return json_error(422, "validation_error", "capacity must be non-negative", req_id)
+            }
+            .Some(c.to_i64())
+        },
+        .None => .None,
+    }
+    let desc_opt: Option<str> = match body.description {
+        .Some(s) => { let t = s.trim(); if t.is_empty() { .None } else { .Some(t) } },
+        .None => .None,
+    }
+    let notes_opt: Option<str> = match body.notes {
+        .Some(s) => { let t = s.trim(); if t.is_empty() { .None } else { .Some(t) } },
+        .None => .None,
+    }
+    let short_code_opt: Option<str> = match body.short_code {
+        .Some(s) => {
+            let t = s.trim()
+            if t.is_empty() {
+                let gen = generate_short_code("LOC")
+                if gen.is_empty() { .None } else { .Some(gen) }
+            } else {
+                .Some(t)
+            }
+        },
+        .None => {
+            let gen = generate_short_code("LOC")
+            if gen.is_empty() { .None } else { .Some(gen) }
+        },
+    }
+
+    let created = sql.tx_write<Option<LocationDetailDto>>() { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let inserted = sql"""
+INSERT INTO locations (parent_id, name, location_type, description, capacity, notes, short_code)
+VALUES (CAST($parent_id AS uuid), $name, $loc_type, $desc_opt, $cap_opt, $notes_opt, $short_code_opt)
+RETURNING id::text AS id
+""".returning_one<IdRow>()?
+            load_location_detail(inserted.id)?
+        }
+    } catch { err => return map_sql_error(err, req_id) }
+
+    match created {
+        .Some(loc) => http.Response.json(201, loc),
+        .None => json_error(500, "internal_error", "created location could not be loaded", req_id),
+    }
+}
+
+pub fn handle_update_location(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "location id must be a valid UUID", req_id)
+    }
+    let body = decode_json_body<UpdateLocationReq>(req, req_id) catch { res => return res }
+    let existing_opt = sql"""
+SELECT id::text AS id, parent_id::text AS parent_id, name, location_type,
+       description, capacity, notes, short_code
+FROM locations WHERE id = CAST($id AS uuid)
+""".query_opt<LocationBaseRow>() catch { err => return map_sql_error(err, req_id) }
+    let .Some(existing) = existing_opt else {
+        return json_error(404, "not_found", "location not found", req_id)
+    }
+
+    let name = match body.name {
+        .Some(n) => {
+            let nt = n.trim()
+            if nt.is_empty() {
+                return json_error(422, "validation_error", "location name cannot be empty", req_id)
+            }
+            nt
+        },
+        .None => existing.name,
+    }
+    let loc_type = match body.location_type {
+        .Some(t) => {
+            let tt = t.trim()
+            if !is_valid_location_type(tt) {
+                return json_error(422, "validation_error", "invalid location_type", req_id)
+            }
+            tt
+        },
+        .None => existing.location_type,
+    }
+    let parent_id: Option<str> = match body.parent_id {
+        .Some(p) => {
+            let pt = p.trim()
+            if pt.is_empty() {
+                .None
+            } else if !is_valid_uuid(pt) {
+                return json_error(422, "validation_error", "parent_id must be a valid UUID", req_id)
+            } else {
+                let is_cycle = would_create_cycle(id, pt) catch { err => return map_sql_error(err, req_id) }
+                if is_cycle {
+                    return json_error(422, "invalid_hierarchy", "cannot move a location inside itself or one of its descendants", req_id)
+                }
+                let p_exists = sql"SELECT id::text AS id FROM locations WHERE id = CAST($pt AS uuid)".query_opt<IdRow>() catch {
+                    err => return map_sql_error(err, req_id),
+                }
+                if p_exists.is_none() {
+                    return json_error(404, "not_found", "parent location not found", req_id)
+                }
+                .Some(pt)
+            }
+        },
+        .None => existing.parent_id,
+    }
+    let cap_opt: Option<i64> = if body.clear_capacity is .Some(true) {
+        .None
+    } else {
+        match body.capacity {
+            .Some(c) => {
+                if c < 0 {
+                    return json_error(422, "validation_error", "capacity must be non-negative", req_id)
+                }
+                .Some(c.to_i64())
+            },
+            .None => match existing.capacity {
+                .Some(ec) => .Some(ec.to_i64()),
+                .None => .None,
+            },
+        }
+    }
+    let desc_opt: Option<str> = match body.description {
+        .Some(s) => { let t = s.trim(); if t.is_empty() { .None } else { .Some(t) } },
+        .None => existing.description,
+    }
+    let notes_opt: Option<str> = match body.notes {
+        .Some(s) => { let t = s.trim(); if t.is_empty() { .None } else { .Some(t) } },
+        .None => existing.notes,
+    }
+    let short_code_opt: Option<str> = match body.short_code {
+        .Some(s) => { let t = s.trim(); if t.is_empty() { .None } else { .Some(t) } },
+        .None => existing.short_code,
+    }
+
+    let updated = sql.tx_write<Option<LocationDetailDto>>() { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let _ = sql"""
+UPDATE locations
+SET parent_id = CAST($parent_id AS uuid),
+    name = $name,
+    location_type = $loc_type,
+    description = $desc_opt,
+    capacity = $cap_opt,
+    notes = $notes_opt,
+    short_code = $short_code_opt
+WHERE id = CAST($id AS uuid)
+""".exec()?
+            load_location_detail(id)?
+        }
+    } catch { err => return map_sql_error(err, req_id) }
+
+    match updated {
+        .Some(loc) => http.Response.json(200, loc),
+        .None => json_error(404, "not_found", "location not found", req_id),
+    }
+}
+
+pub fn handle_delete_location(req: http.Request, cfg: AppConfig, req_id: str) -> http.Response needs { sql.Db, std.sys.Fs, std.sys.Stdio } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "location id must be a valid UUID", req_id)
+    }
+    let q_str = decode_query_string(req, req_id) catch { res => return res }
+    let unassign = query_bool(q_str, "unassign_cars") ?? false
+
+    let exists = sql"SELECT id::text AS id FROM locations WHERE id = CAST($id AS uuid)".query_opt<IdRow>() catch {
+        err => return map_sql_error(err, req_id),
+    }
+    if exists.is_none() {
+        return json_error(404, "not_found", "location not found", req_id)
+    }
+
+    let child_cnt = sql"SELECT count(*)::bigint AS cnt FROM locations WHERE parent_id = CAST($id AS uuid)".query_one<CountRow>() catch {
+        err => return map_sql_error(err, req_id),
+    }
+    if child_cnt.cnt > 0 {
+        return json_error(409, "has_children", "Cannot delete a location that still contains child locations. Move or delete child locations first.", req_id)
+    }
+
+    let car_cnt = sql"SELECT count(*)::bigint AS cnt FROM cars WHERE location_id = CAST($id AS uuid)".query_one<CountRow>() catch {
+        err => return map_sql_error(err, req_id),
+    }
+    if car_cnt.cnt > 0 && !unassign {
+        return json_error(409, "location_in_use", "Location contains ${car_cnt.cnt} car(s). Confirm deletion to unassign those cars.", req_id)
+    }
+
+    let deleted_keys = sql.tx_write<Vec<ImageKeyRow>>() { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let keys = sql"SELECT storage_key, thumb_key FROM location_images WHERE location_id = CAST($id AS uuid)".query_as<ImageKeyRow>()?
+            if car_cnt.cnt > 0 {
+                let _ = sql"UPDATE cars SET location_id = NULL WHERE location_id = CAST($id AS uuid)".exec()?
+            }
+            let _ = sql"DELETE FROM locations WHERE id = CAST($id AS uuid)".exec()?
+            keys
+        }
+    } catch { err => return map_sql_error(err, req_id) }
+
+    for i in 0..deleted_keys.len() {
+        let .Some(k) = deleted_keys.get_view(i) else { continue }
+        remove_media_file(cfg.data_dir, "locations", "originals", k.storage_key)
+        if k.thumb_key is .Some(tk) {
+            remove_media_file(cfg.data_dir, "locations", "thumbnails", tk)
+        }
+    }
+    http.Response.no_content()
+}
+
+pub fn handle_location_cars(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "location id must be a valid UUID", req_id)
+    }
+    let exists = sql"SELECT id::text AS id FROM locations WHERE id = CAST($id AS uuid)".query_opt<IdRow>() catch {
+        err => return map_sql_error(err, req_id),
+    }
+    if exists.is_none() {
+        return json_error(404, "not_found", "location not found", req_id)
+    }
+    let q_str = decode_query_string(req, req_id) catch { res => return res }
+    let include_desc = query_bool(q_str, "include_descendants") ?? true
+    let parsed = parse_filter_params(q_str) catch {
+        err => return json_error(400, "invalid_query", err.message, req_id),
+    }
+    let filters = CarFilterParams {
+        q: parsed.q,
+        vehicle_manufacturer_id: parsed.vehicle_manufacturer_id,
+        diecast_manufacturer_id: parsed.diecast_manufacturer_id,
+        scale_id: parsed.scale_id,
+        series_id: parsed.series_id,
+        edition_id: parsed.edition_id,
+        category_id: parsed.category_id,
+        location_id: .Some(id),
+        include_location_descendants: include_desc,
+        unassigned: false,
+        tag_id: parsed.tag_id,
+        colour: parsed.colour,
+        vehicle_condition: parsed.vehicle_condition,
+        packaging_condition: parsed.packaging_condition,
+        ownership_status: parsed.ownership_status,
+        release_year: parsed.release_year,
+        purchase_date_from: parsed.purchase_date_from,
+        purchase_date_to: parsed.purchase_date_to,
+        is_favourite: parsed.is_favourite,
+        include_archived: parsed.include_archived,
+        archived_only: parsed.archived_only,
+        has_images: parsed.has_images,
+        sort: parsed.sort,
+        limit: parsed.limit,
+        offset: parsed.offset,
+    }
+    let res = list_cars_query(filters) catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, res)
+}
+
+pub fn handle_upload_location_image(req: http.Request, cfg: AppConfig, req_id: str) -> http.Response needs { sql.Db, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let loc_id = req.param(0) ?? ""
+    if !is_valid_uuid(loc_id) {
+        return json_error(400, "invalid_id", "location id must be a valid UUID", req_id)
+    }
+    let exists = sql"SELECT id::text AS id FROM locations WHERE id = CAST($loc_id AS uuid)".query_opt<IdRow>() catch {
+        err => return map_sql_error(err, req_id),
+    }
+    if exists.is_none() {
+        return json_error(404, "not_found", "location not found", req_id)
+    }
+
+    let ct = req.header("Content-Type") ?? ""
+    let parts = parse_multipart(req.body_bytes(), ct, 8) catch {
+        err => return json_error(400, "invalid_multipart", std.text.show(err), req_id),
+    }
+    let file_idx: Option<u64> = .None
+    let want_primary = false
+    for i in 0..parts.len() {
+        let .Some(p) = parts.get_view(i) else { continue }
+        if p.name == "file" {
+            file_idx = .Some(i)
+        } else if p.name == "is_primary" {
+            let val = std.text.from_utf8_slice(p.data.view_of()) catch {
+                std.Malformed { .. } => return json_error(400, "invalid_multipart", "is_primary must be valid UTF-8", req_id),
+            }
+            want_primary = val.trim().eq_ignore_ascii_case("true") || val.trim() == "1"
+        }
+    }
+    let .Some(idx) = file_idx else {
+        return json_error(400, "missing_file", "multipart form must include a 'file' field", req_id)
+    }
+    let .Some(file_part) = parts.get_view(idx) else {
+        return json_error(400, "missing_file", "multipart file part unavailable", req_id)
+    }
+    let img_bytes = file_part.data.view_of()
+    let info = validate_and_inspect(img_bytes, cfg.max_upload_bytes) catch {
+        err => return json_error(422, "invalid_image", std.text.show(err), req_id),
+    }
+    let thumb = generate_thumbnail_jpeg(img_bytes, THUMB_MAX_EDGE) catch {
+        err => return json_error(422, "thumbnail_failed", std.text.show(err), req_id),
+    }
+
+    let rand_bytes = std.sys.Random.bytes(16) catch {
+        std.os.Errno { .. } => return json_error(500, "random_error", "failed to generate storage key", req_id),
+    }
+    let stem = std.enc.hex_str(rand_bytes.view_of())
+    let storage_key = "$stem.${info.ext}"
+    let thumb_key = "${stem}_thumb.jpg"
+
+    save_media_pair(cfg.data_dir, "locations", storage_key, thumb_key, img_bytes, thumb.view_of()) catch {
+        err => return json_error(500, "storage_error", std.text.show(err), req_id),
+    }
+
+    let byte_size = img_bytes.len().to_i64()
+    let width = info.width.to_i64()
+    let height = info.height.to_i64()
+    let mime = info.mime_type.clone()
+
+    let saved_row = sql.tx_write<LocationImageRow>() { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let count_row = sql"SELECT count(*)::bigint AS cnt FROM location_images WHERE location_id = CAST($loc_id AS uuid)".query_one<CountRow>()?
+            let set_primary = want_primary || count_row.cnt == 0
+            if set_primary {
+                let _ = sql"UPDATE location_images SET is_primary = FALSE WHERE location_id = CAST($loc_id AS uuid) AND is_primary = TRUE".exec()?
+            }
+            let next_order = count_row.cnt
+            sql"""
+INSERT INTO location_images (location_id, storage_key, thumb_key, mime_type, byte_size, width, height, sort_order, is_primary)
+VALUES (CAST($loc_id AS uuid), $storage_key, $thumb_key, $mime, $byte_size, $width, $height, $next_order, $set_primary)
+RETURNING id::text AS id, location_id::text AS location_id, storage_key, thumb_key, mime_type,
+          byte_size, width, height, sort_order, is_primary, created_at::text AS created_at
+""".returning_one<LocationImageRow>()?
+        }
+    } catch { err => {
+        remove_media_file(cfg.data_dir, "locations", "originals", storage_key)
+        remove_media_file(cfg.data_dir, "locations", "thumbnails", thumb_key)
+        return map_sql_error(err, req_id)
+    } }
+
+    http.Response.json(201, location_image_row_to_dto(saved_row))
+}
+
+pub fn handle_update_location_image(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let loc_id = req.param(0) ?? ""
+    let image_id = req.param(1) ?? ""
+    if !is_valid_uuid(loc_id) || !is_valid_uuid(image_id) {
+        return json_error(400, "invalid_id", "location id and image id must be valid UUIDs", req_id)
+    }
+    let body = decode_json_body<UpdateImageReq>(req, req_id) catch { res => return res }
+
+    let updated = sql.tx_write<Option<LocationImageRow>>() { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let exists = sql"SELECT id::text AS id FROM location_images WHERE id = CAST($image_id AS uuid) AND location_id = CAST($loc_id AS uuid)".query_opt<IdRow>()?
+            if exists.is_none() {
+                return .None
+            }
+            if body.is_primary is .Some(true) {
+                let _ = sql"UPDATE location_images SET is_primary = FALSE WHERE location_id = CAST($loc_id AS uuid) AND is_primary = TRUE".exec()?
+                let _ = sql"UPDATE location_images SET is_primary = TRUE WHERE id = CAST($image_id AS uuid) AND location_id = CAST($loc_id AS uuid)".exec()?
+            } else if body.is_primary is .Some(false) {
+                let _ = sql"UPDATE location_images SET is_primary = FALSE WHERE id = CAST($image_id AS uuid) AND location_id = CAST($loc_id AS uuid)".exec()?
+            }
+            if body.sort_order is .Some(ord) {
+                let ord64 = ord.to_i64()
+                let _ = sql"UPDATE location_images SET sort_order = $ord64 WHERE id = CAST($image_id AS uuid) AND location_id = CAST($loc_id AS uuid)".exec()?
+            }
+            sql"""
+SELECT id::text AS id, location_id::text AS location_id, storage_key, thumb_key, mime_type,
+       byte_size, width, height, sort_order, is_primary, created_at::text AS created_at
+FROM location_images
+WHERE id = CAST($image_id AS uuid) AND location_id = CAST($loc_id AS uuid)
+""".query_opt<LocationImageRow>()?
+        }
+    } catch { err => return map_sql_error(err, req_id) }
+
+    match updated {
+        .Some(row) => http.Response.json(200, location_image_row_to_dto(row)),
+        .None => json_error(404, "not_found", "image not found", req_id),
+    }
+}
+
+pub fn handle_delete_location_image(req: http.Request, cfg: AppConfig, req_id: str) -> http.Response needs { sql.Db, std.sys.Fs, std.sys.Stdio } {
+    let loc_id = req.param(0) ?? ""
+    let image_id = req.param(1) ?? ""
+    if !is_valid_uuid(loc_id) || !is_valid_uuid(image_id) {
+        return json_error(400, "invalid_id", "location id and image id must be valid UUIDs", req_id)
+    }
+
+    let deleted_opt = sql.tx_write<Option<LocationImageRow>>() { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let found = sql"""
+DELETE FROM location_images
+WHERE id = CAST($image_id AS uuid) AND location_id = CAST($loc_id AS uuid)
+RETURNING id::text AS id, location_id::text AS location_id, storage_key, thumb_key, mime_type,
+          byte_size, width, height, sort_order, is_primary, created_at::text AS created_at
+""".returning_opt<LocationImageRow>()?
+            let .Some(del) = found else { return .None }
+            if del.is_primary {
+                let next_img = sql"""
+SELECT id::text AS id FROM location_images
+WHERE location_id = CAST($loc_id AS uuid)
+ORDER BY sort_order ASC, created_at ASC
+LIMIT 1
+""".query_opt<IdRow>()?
+                if next_img is .Some(n) {
+                    let nid = n.id
+                    let _ = sql"UPDATE location_images SET is_primary = TRUE WHERE id = CAST($nid AS uuid)".exec()?
+                }
+            }
+            .Some(del)
+        }
+    } catch { err => return map_sql_error(err, req_id) }
+
+    let .Some(del) = deleted_opt else {
+        return json_error(404, "not_found", "image not found", req_id)
+    }
+    remove_media_file(cfg.data_dir, "locations", "originals", del.storage_key)
+    if del.thumb_key is .Some(tk) {
+        remove_media_file(cfg.data_dir, "locations", "thumbnails", tk)
+    }
+    http.Response.no_content()
+}
+
+pub fn handle_serve_location_media(req: http.Request, cfg: AppConfig, req_id: str, thumb: bool) -> http.Response needs { sql.Db, std.sys.Fs } {
+    let image_id = req.param(0) ?? ""
+    if !is_valid_uuid(image_id) {
+        return json_error(400, "invalid_id", "image id must be a valid UUID", req_id)
+    }
+    let found = sql"""
+SELECT id::text AS id, location_id::text AS location_id, storage_key, thumb_key, mime_type,
+       byte_size, width, height, sort_order, is_primary, created_at::text AS created_at
+FROM location_images
+WHERE id = CAST($image_id AS uuid)
+""".query_opt<LocationImageRow>() catch { err => return map_sql_error(err, req_id) }
+
+    let .Some(row) = found else {
+        return json_error(404, "not_found", "image not found", req_id)
+    }
+    let (subdir, key, ctype) = if thumb {
+        let tk = match row.thumb_key {
+            .Some(k) => k.clone(),
+            .None => row.storage_key.clone(),
+        }
+        let ct = if row.thumb_key.is_some() { "image/jpeg" } else { row.mime_type.clone() }
+        ("thumbnails", tk, ct)
+    } else {
+        ("originals", row.storage_key.clone(), row.mime_type.clone())
+    }
+    let data = read_media_file(cfg.data_dir, "locations", subdir, key, cfg.max_upload_bytes) catch {
+        err => return json_error(500, "storage_error", std.text.show(err), req_id),
+    }
+    http.Response.bytes(200, move data)
+        .with_content_type(ctype)
+        .with_header("Cache-Control", "private, max-age=86400, immutable")
+}
+
+pub fn handle_location_qr(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "location id must be a valid UUID", req_id)
+    }
+    let found = sql"SELECT id::text AS id, name, short_code FROM locations WHERE id = CAST($id AS uuid)".query_opt<QrLookupRow>() catch {
+        err => return map_sql_error(err, req_id),
+    }
+    let .Some(row) = found else {
+        return json_error(404, "not_found", "location not found", req_id)
+    }
+    let rid = row.id
+    http.Response.json(200, QrPayloadDto {
+        kind: "location",
+        id: rid.clone(),
+        name: row.name,
+        short_code: row.short_code,
+        url_path: qr_url_path("location", rid),
+    })
+}
+
+pub fn handle_car_qr(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "car id must be a valid UUID", req_id)
+    }
+    let found = sql"""
+SELECT c.id::text AS id,
+       CASE WHEN vm.name IS NOT NULL THEN vm.name || ' ' || c.vehicle_model ELSE c.vehicle_model END AS name,
+       c.short_code
+FROM cars c
+LEFT JOIN vehicle_manufacturers vm ON vm.id = c.vehicle_manufacturer_id
+WHERE c.id = CAST($id AS uuid)
+""".query_opt<QrLookupRow>() catch { err => return map_sql_error(err, req_id) }
+    let .Some(row) = found else {
+        return json_error(404, "not_found", "car not found", req_id)
+    }
+    let rid = row.id
+    http.Response.json(200, QrPayloadDto {
+        kind: "car",
+        id: rid.clone(),
+        name: row.name,
+        short_code: row.short_code,
+        url_path: qr_url_path("car", rid),
+    })
+}
+
+pub fn handle_lookup_code(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let raw = req.param(0) ?? ""
+    let code = raw.trim()
+    if code.is_empty() {
+        return json_error(400, "invalid_code", "lookup code is required", req_id)
+    }
+
+    if is_valid_uuid(code) {
+        let car_uuid = sql"""
+SELECT c.id::text AS id,
+       CASE WHEN vm.name IS NOT NULL THEN vm.name || ' ' || c.vehicle_model ELSE c.vehicle_model END AS name,
+       c.short_code
+FROM cars c
+LEFT JOIN vehicle_manufacturers vm ON vm.id = c.vehicle_manufacturer_id
+WHERE c.id = CAST($code AS uuid)
+""".query_opt<QrLookupRow>() catch { err => return map_sql_error(err, req_id) }
+        if car_uuid is .Some(r) {
+            let rid = r.id
+            return http.Response.json(200, QrPayloadDto {
+                kind: "car",
+                id: rid.clone(),
+                name: r.name,
+                short_code: r.short_code,
+                url_path: qr_url_path("car", rid),
+            })
+        }
+        let loc_uuid = sql"SELECT id::text AS id, name, short_code FROM locations WHERE id = CAST($code AS uuid)".query_opt<QrLookupRow>() catch {
+            err => return map_sql_error(err, req_id),
+        }
+        if loc_uuid is .Some(r) {
+            let rid = r.id
+            return http.Response.json(200, QrPayloadDto {
+                kind: "location",
+                id: rid.clone(),
+                name: r.name,
+                short_code: r.short_code,
+                url_path: qr_url_path("location", rid),
+            })
+        }
+    }
+
+    let car_code = sql"""
+SELECT c.id::text AS id,
+       CASE WHEN vm.name IS NOT NULL THEN vm.name || ' ' || c.vehicle_model ELSE c.vehicle_model END AS name,
+       c.short_code
+FROM cars c
+LEFT JOIN vehicle_manufacturers vm ON vm.id = c.vehicle_manufacturer_id
+WHERE lower(c.short_code) = lower($code)
+""".query_opt<QrLookupRow>() catch { err => return map_sql_error(err, req_id) }
+    if car_code is .Some(r) {
+        let rid = r.id
+        return http.Response.json(200, QrPayloadDto {
+            kind: "car",
+            id: rid.clone(),
+            name: r.name,
+            short_code: r.short_code,
+            url_path: qr_url_path("car", rid),
+        })
+    }
+
+    let loc_code = sql"SELECT id::text AS id, name, short_code FROM locations WHERE lower(short_code) = lower($code)".query_opt<QrLookupRow>() catch {
+        err => return map_sql_error(err, req_id),
+    }
+    if loc_code is .Some(r) {
+        let rid = r.id
+        return http.Response.json(200, QrPayloadDto {
+            kind: "location",
+            id: rid.clone(),
+            name: r.name,
+            short_code: r.short_code,
+            url_path: qr_url_path("location", rid),
+        })
+    }
+
+    json_error(404, "not_found", "no car or storage location matches that code", req_id)
+}

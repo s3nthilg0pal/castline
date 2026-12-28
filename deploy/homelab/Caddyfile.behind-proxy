@@ -1,0 +1,33 @@
+# Castline — Internal HTTP Caddyfile for Homelabs Behind an Existing Reverse Proxy
+#
+# Use this when Traefik, Nginx Proxy Manager, Caddy, Cloudflare Tunnel, or
+# Tailscale Serve/Funnel already terminates TLS and performs authentication
+# (Authelia / Authentik / Tailscale identity) in front of Castline.
+#
+# SECURITY TRUST BOUNDARY:
+#   Your outer reverse proxy MUST strip any client-supplied identity headers
+#   (Remote-User, X-Auth-User, X-Authentik-Username, Tailscale-User-Login,
+#   X-Proxy-Secret) before forwarding requests to this container.
+
+:80 {
+	encode zstd gzip
+
+	# Container health check endpoint (no sensitive data)
+	handle /api/health {
+		reverse_proxy api:8090
+	}
+
+	# All API routes (including authenticated photo/thumbnail downloads)
+	handle /api/* {
+		reverse_proxy api:8090 {
+			header_up X-Proxy-Secret {$AUTH_PROXY_SECRET}
+		}
+	}
+
+	# Compiled React SPA frontend
+	handle {
+		root * /srv/web
+		try_files {path} /index.html
+		file_server
+	}
+}

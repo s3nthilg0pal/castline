@@ -1,0 +1,94 @@
+namespace castline_api
+
+// Application configuration loaded from environment variables.
+
+pub struct AppConfig {
+    pub host_addr: u32,
+    pub port: u16,
+    pub database_url: str,
+    pub data_dir: str,
+    pub max_upload_bytes: u64,
+    pub auth_user_header: str,
+    pub auth_proxy_secret: str,
+    pub require_auth: bool,
+    pub ai_base_url: str,
+    pub ai_api_key: str,
+    pub ai_model: str,
+    pub ai_timeout_ms: u64,
+    pub ai_allow_private_urls: bool,
+}
+
+fn trim_trailing_slashes(s: str) -> str {
+    let t = s.trim()
+    let end = t.len()
+    while end > 0 && t.byte(end - 1) == '/' {
+        end -= 1
+    }
+    if end == t.len() {
+        t
+    } else {
+        t[0..end].clone()
+    }
+}
+
+pub fn load_config() -> AppConfig needs { std.sys.Env } {
+    let db_url = std.sys.Env.var("DATABASE_URL") ?? "postgres://castline@127.0.0.1:54329/castline_dev?sslmode=disable"
+    let data_dir = std.sys.Env.var("DATA_DIR") ?? "./data"
+    let port_str = std.sys.Env.var("API_PORT") ?? std.sys.Env.var("PORT") ?? "8090"
+    let port_u64 = std.num.parse_u64(port_str) catch {
+        std.Malformed { .. } => 8090u64,
+        std.Overflow { .. } => 8090u64,
+    }
+    let port = if port_u64 > 65535u64 { 8090u16 } else { port_u64.to_u16() }
+    let host_env = std.sys.Env.var("API_HOST") ?? std.sys.Env.var("HOST") ?? "127.0.0.1"
+    let host_addr = if host_env == "0.0.0.0" { http.ANY_ADDR } else { http.LOOPBACK }
+    let max_str = std.sys.Env.var("MAX_UPLOAD_BYTES") ?? "20971520"
+    let max_upload = std.num.parse_u64(max_str) catch {
+        std.Malformed { .. } => 20_971_520u64,
+        std.Overflow { .. } => 20_971_520u64,
+    }
+    let auth_header = std.sys.Env.var("AUTH_USER_HEADER") ?? "Remote-User"
+    let proxy_secret = std.sys.Env.var("AUTH_PROXY_SECRET") ?? ""
+    let req_auth_env = std.sys.Env.var("AUTH_REQUIRED") ?? "true"
+    let require_auth = req_auth_env != "false" && req_auth_env != "0"
+
+    // OpenAI-compatible Vision API (OpenAI, OpenRouter, Ollama, vLLM).
+    // Empty AI_BASE_URL disables the feature cleanly.
+    let ai_base_url = trim_trailing_slashes(std.sys.Env.var("AI_BASE_URL") ?? "")
+    let ai_api_key = std.sys.Env.var("AI_API_KEY") ?? ""
+    let ai_model_raw = (std.sys.Env.var("AI_MODEL") ?? "gpt-4.1-mini").trim()
+    let ai_model = if ai_model_raw.is_empty() { "gpt-4.1-mini" } else { ai_model_raw }
+    let ai_timeout_str = std.sys.Env.var("AI_TIMEOUT_MS") ?? "45000"
+    let ai_timeout_raw = std.num.parse_u64(ai_timeout_str) catch {
+        std.Malformed { .. } => 45_000u64,
+        std.Overflow { .. } => 45_000u64,
+    }
+    let ai_timeout_ms = if ai_timeout_raw < 5_000u64 {
+        5_000u64
+    } else if ai_timeout_raw > 180_000u64 {
+        180_000u64
+    } else {
+        ai_timeout_raw
+    }
+    let ai_priv_env = std.sys.Env.var("AI_ALLOW_PRIVATE_URLS")
+    let ai_allow_private_urls = match ai_priv_env {
+        .Some(v) => v == "true" || v == "1",
+        .None => ai_base_url.starts_with("http://"),
+    }
+
+    AppConfig {
+        host_addr: host_addr,
+        port: port,
+        database_url: db_url,
+        data_dir: data_dir,
+        max_upload_bytes: max_upload,
+        auth_user_header: auth_header,
+        auth_proxy_secret: proxy_secret,
+        require_auth: require_auth,
+        ai_base_url: ai_base_url,
+        ai_api_key: ai_api_key,
+        ai_model: ai_model,
+        ai_timeout_ms: ai_timeout_ms,
+        ai_allow_private_urls: ai_allow_private_urls,
+    }
+}

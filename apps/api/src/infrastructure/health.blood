@@ -1,0 +1,35 @@
+namespace castline_api
+
+@derive(std.Json)
+pub struct HealthResp {
+    pub status: str,
+    pub db: str,
+    pub version: str,
+    pub request_id: str,
+}
+
+@derive(std.Json)
+pub struct MeResp {
+    pub user: str,
+}
+
+@derive(sql.Row)
+pub struct VersionRow {
+    pub version: str,
+}
+
+pub fn handle_health(req_id: str) -> http.Response needs { sql.Db } {
+    let row = sql"SELECT version() AS version".query_one<VersionRow>() catch {
+        err => return json_error_detail(503, "db_unavailable", "database unavailable", req_id, std.text.show(err)),
+    }
+    http.Response.json(200, HealthResp {
+        status: "ok",
+        db: "ok",
+        version: row.version,
+        request_id: req_id.clone(),
+    })
+}
+
+pub fn handle_me(user: str) -> http.Response {
+    http.Response.json(200, MeResp { user: user.clone() })
+}

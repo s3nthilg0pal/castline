@@ -1,0 +1,544 @@
+namespace blood_poc
+
+// Castline Phase 0 — Blood 0.0.25 Technical Feasibility Proof of Concept
+// Demonstrates HTTP server, routing, PostgreSQL pooling/transactions/parameterised queries,
+// JSON serde, validation, multipart upload, image thumbnailing, safe filesystem I/O,
+// proxy-based auth header enforcement, structured error responses, request correlation,
+// OpenAPI skeleton generation, and graceful SIGINT/SIGTERM shutdown.
+
+pub struct PocConfig {
+    pub host_addr: u32,
+    pub port: u16,
+    pub database_url: str,
+    pub data_dir: str,
+    pub auth_user_header: str,
+    pub auth_proxy_secret: str,
+    pub require_auth: bool,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ErrorDetail {
+    pub code: str,
+    pub message: str,
+    pub request_id: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ErrorBody {
+    pub error: ErrorDetail,
+}
+
+@derive(std.Json)
+pub struct HealthResp {
+    pub status: str,
+    pub db: str,
+    pub db_version: str,
+    pub request_id: str,
+}
+
+@derive(std.Json)
+pub struct MeResp {
+    pub user: str,
+    pub source_header: str,
+}
+
+@derive(std.Json)
+pub struct CreateItemReq {
+    pub model: str,
+    pub manufacturer: str,
+    pub price_nzd: Option<str>,
+    pub metadata_json: Option<str>,
+}
+
+@derive(sql.Row, std.Json, std.Eq, std.Show)
+pub struct PocItemRow {
+    pub id: str,
+    pub model: str,
+    pub manufacturer: str,
+    pub price_nzd: Option<str>,
+    pub metadata: str,
+    pub created_at: str,
+}
+
+@derive(sql.Row, std.Json, std.Eq, std.Show)
+pub struct PocImageRow {
+    pub id: str,
+    pub item_id: str,
+    pub storage_key: str,
+    pub thumb_key: str,
+    pub mime_type: str,
+    pub byte_size: i64,
+    pub width: i32,
+    pub height: i32,
+    pub created_at: str,
+}
+
+@derive(sql.Row)
+pub struct VersionRow {
+    pub version: str,
+}
+
+@derive(sql.Row)
+pub struct IdRow {
+    pub id: str,
+}
+
+@derive(sql.Row, Copy)
+pub struct CountRow {
+    pub cnt: i64,
+}
+
+@derive(std.Json, Copy)
+pub struct TxRollbackResp {
+    pub rolled_back: bool,
+    pub count_before: i64,
+    pub count_after: i64,
+}
+
+@derive(std.Json)
+pub struct LogLine {
+    pub ts_ms: u64,
+    pub request_id: str,
+    pub method: str,
+    pub route: str,
+    pub status: u16,
+    pub duration_us: u64,
+}
+
+pub fn json_error(status: u16, code: str, message: str, request_id: str) -> http.Response {
+    http.Response.json(status, ErrorBody {
+        error: ErrorDetail {
+            code: code.clone(),
+            message: message.clone(),
+            request_id: request_id.clone(),
+        },
+    })
+}
+
+pub fn is_valid_uuid(s: str) -> bool {
+    if s.len() != 36 {
+        return false
+    }
+    for i in 0..36 {
+        let b = s.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != '-' {
+                return false
+            }
+        } else {
+            let hex = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+            if !hex {
+                return false
+            }
+        }
+    }
+    true
+}
+
+pub fn generate_request_id() -> str needs { std.sys.Random } {
+    let raw = std.sys.Random.bytes(8) catch { err => {
+        let _ = err
+        return "req-fallback"
+    } }
+    std.enc.hex_str(raw.view_of())
+}
+
+pub fn query_param(query: str, key: str) -> Option<str> {
+    if query.is_empty() {
+        return .None
+    }
+    let pairs = http.Form.parse(query)
+    http.Form.get_cloned(pairs.view_of(), key)
+}
+
+pub struct AuthError {
+    pub message: str,
+}
+
+impl std.Show for AuthError {
+    fn show(e: AuthError, mut s: str) { s.push(e.message) }
+}
+
+pub fn authenticate(req: http.Request, cfg: PocConfig) -> str fails { AuthError } {
+    if !cfg.require_auth {
+        return req.header(cfg.auth_user_header) ?? "dev-user"
+    }
+    if !cfg.auth_proxy_secret.is_empty() {
+        let got = req.header("X-Proxy-Secret") ?? ""
+        if got != cfg.auth_proxy_secret {
+            fail AuthError { message: "invalid proxy secret" }
+        }
+    }
+    let user = req.header(cfg.auth_user_header) ?? req.header("X-Auth-User") ?? ""
+    if user.trim().is_empty() {
+        fail AuthError { message: "missing authenticated user header" }
+    }
+    user.trim().clone()
+}
+
+pub fn endpoints() -> Vec<http.Endpoint> {
+    [
+        http.Endpoint { method: .Get, path: "/api/health", summary: "Health and DB check", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/poc/me", summary: "Authenticated identity", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/poc/openapi", summary: "OpenAPI 3.1 skeleton", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/poc/items", summary: "List PoC items", status: 200 },
+        http.Endpoint { method: .Post, path: "/api/poc/items", summary: "Create PoC item", status: 201 },
+        http.Endpoint { method: .Get, path: "/api/poc/items/{id}", summary: "Get PoC item by UUID", status: 200 },
+        http.Endpoint { method: .Post, path: "/api/poc/items/{id}/image", summary: "Upload image (multipart)", status: 201, max_body: .Some(MAX_IMAGE_BYTES + 1024 * 1024) },
+        http.Endpoint { method: .Get, path: "/api/poc/images/{id}", summary: "Download original image", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/poc/images/{id}/thumb", summary: "Download thumbnail image", status: 200 },
+        http.Endpoint { method: .Post, path: "/api/poc/tx-rollback-test", summary: "Verify transaction rollback", status: 200 },
+    ]
+}
+
+pub fn init_poc_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("""
+CREATE TABLE IF NOT EXISTS poc_items (
+    id           UUID PRIMARY KEY DEFAULT uuidv7(),
+    model        TEXT NOT NULL CHECK (btrim(model) <> ''),
+    manufacturer TEXT NOT NULL CHECK (btrim(manufacturer) <> ''),
+    price_nzd    NUMERIC(12, 2) CHECK (price_nzd IS NULL OR price_nzd >= 0),
+    metadata     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS poc_images (
+    id           UUID PRIMARY KEY DEFAULT uuidv7(),
+    item_id      UUID NOT NULL REFERENCES poc_items(id) ON DELETE CASCADE,
+    storage_key  TEXT NOT NULL UNIQUE,
+    thumb_key    TEXT NOT NULL UNIQUE,
+    mime_type    TEXT NOT NULL,
+    byte_size    BIGINT NOT NULL CHECK (byte_size > 0),
+    width        INTEGER NOT NULL CHECK (width > 0),
+    height       INTEGER NOT NULL CHECK (height > 0),
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+""")?
+}
+
+fn handle_health(req_id: str) -> http.Response needs { sql.Db } {
+    let row = sql"SELECT version() AS version".query_one<VersionRow>() catch {
+        err => return json_error(503, "db_unavailable", std.text.show(err), req_id),
+    }
+    http.Response.json(200, HealthResp {
+        status: "ok",
+        db: "ok",
+        db_version: row.version,
+        request_id: req_id.clone(),
+    })
+}
+
+fn handle_list_items(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let q_str = std.text.from_utf8_slice(req.query()) catch {
+        std.Malformed { .. } => return json_error(400, "invalid_query", "query string must be valid UTF-8", req_id),
+    }
+    let search = query_param(q_str, "q") ?? ""
+    let limit_str = query_param(q_str, "limit") ?? "50"
+    let limit = std.num.parse_i64(limit_str) catch {
+        std.Malformed { .. } => return json_error(400, "invalid_limit", "limit must be an integer", req_id),
+        std.Overflow { .. } => return json_error(400, "invalid_limit", "limit out of range", req_id),
+    }
+    if limit <= 0 || limit > 200 {
+        return json_error(400, "invalid_limit", "limit must be between 1 and 200", req_id)
+    }
+    let items: Vec<PocItemRow> = if search.trim().is_empty() {
+        sql"SELECT id::text AS id, model, manufacturer, price_nzd::text AS price_nzd, metadata::text AS metadata, created_at::text AS created_at FROM poc_items ORDER BY created_at DESC, id DESC LIMIT $limit"
+            .query_as<PocItemRow>() catch { err => return json_error(500, "db_error", std.text.show(err), req_id) }
+    } else {
+        let pat = "%${search.trim()}%"
+        sql"SELECT id::text AS id, model, manufacturer, price_nzd::text AS price_nzd, metadata::text AS metadata, created_at::text AS created_at FROM poc_items WHERE model ILIKE $pat OR manufacturer ILIKE $pat ORDER BY created_at DESC, id DESC LIMIT $limit"
+            .query_as<PocItemRow>() catch { err => return json_error(500, "db_error", std.text.show(err), req_id) }
+    }
+    http.Response.json(200, items)
+}
+
+fn handle_create_item(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let body_text = std.text.from_utf8_slice(req.body_bytes()) catch {
+        std.Malformed { .. } => return json_error(400, "invalid_utf8", "request body must be valid UTF-8", req_id),
+    }
+    let payload = std.json.decode<CreateItemReq>(body_text) catch {
+        std.json.Bad { .. } => return json_error(422, "invalid_json", "request body did not match expected JSON schema", req_id),
+    }
+    let model = payload.model.trim()
+    let mfr = payload.manufacturer.trim()
+    if model.is_empty() || mfr.is_empty() {
+        return json_error(422, "validation_error", "model and manufacturer are required", req_id)
+    }
+    let meta = payload.metadata_json ?? "{}"
+    let price = payload.price_nzd
+    let created = sql.tx_write() { mut tx =>
+        let r = if price is .Some(p) {
+            tx.returning_one<PocItemRow>(
+                sql"INSERT INTO poc_items (model, manufacturer, price_nzd, metadata) VALUES ($model, $mfr, CAST($p AS numeric(12,2)), CAST($meta AS jsonb)) RETURNING id::text AS id, model, manufacturer, price_nzd::text AS price_nzd, metadata::text AS metadata, created_at::text AS created_at"
+            )?
+        } else {
+            tx.returning_one<PocItemRow>(
+                sql"INSERT INTO poc_items (model, manufacturer, metadata) VALUES ($model, $mfr, CAST($meta AS jsonb)) RETURNING id::text AS id, model, manufacturer, price_nzd::text AS price_nzd, metadata::text AS metadata, created_at::text AS created_at"
+            )?
+        }
+        r
+    } catch {
+        err => {
+            let msg = std.text.show(err)
+            return json_error(400, "create_failed", msg, req_id)
+        },
+    }
+    http.Response.json(201, created)
+}
+
+fn handle_get_item(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "item id must be a valid UUID", req_id)
+    }
+    let found = sql"SELECT id::text AS id, model, manufacturer, price_nzd::text AS price_nzd, metadata::text AS metadata, created_at::text AS created_at FROM poc_items WHERE id = CAST($id AS uuid)"
+        .query_opt<PocItemRow>() catch {
+            err => return json_error(500, "db_error", std.text.show(err), req_id),
+        }
+    match found {
+        .Some(item) => http.Response.json(200, item),
+        .None => json_error(404, "not_found", "item not found", req_id),
+    }
+}
+
+fn handle_upload_image(req: http.Request, cfg: PocConfig, req_id: str) -> http.Response needs { sql.Db, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let item_id = req.param(0) ?? ""
+    if !is_valid_uuid(item_id) {
+        return json_error(400, "invalid_id", "item id must be a valid UUID", req_id)
+    }
+    // Verify item exists before decoding upload
+    let exists = sql"SELECT id::text AS id FROM poc_items WHERE id = CAST($item_id AS uuid)"
+        .query_opt<IdRow>() catch {
+            err => return json_error(500, "db_error", std.text.show(err), req_id),
+        }
+    if exists.is_none() {
+        return json_error(404, "not_found", "item not found", req_id)
+    }
+
+    let ct = req.header("Content-Type") ?? ""
+    let parts = parse_multipart(req.body_bytes(), ct, 8) catch {
+        err => return json_error(400, "invalid_multipart", std.text.show(err), req_id),
+    }
+    let file_idx: Option<u64> = .None
+    for i in 0..parts.len() {
+        if parts[i].name == "file" {
+            file_idx = .Some(i)
+            break
+        }
+    }
+    let .Some(idx) = file_idx else {
+        return json_error(400, "missing_file", "multipart form must include a 'file' field", req_id)
+    }
+    let img_bytes = parts[idx].data.view_of()
+    let info = validate_and_inspect(img_bytes) catch {
+        err => return json_error(422, "invalid_image", std.text.show(err), req_id),
+    }
+    let thumb = generate_thumbnail_jpeg(img_bytes, THUMB_MAX_EDGE) catch {
+        err => return json_error(422, "thumbnail_failed", std.text.show(err), req_id),
+    }
+    let rand_bytes = std.sys.Random.bytes(16) catch {
+        std.os.Errno { .. } => return json_error(500, "random_error", "failed to generate storage identifier", req_id),
+    }
+    let stem = std.enc.hex_str(rand_bytes.view_of())
+    let storage_key = "${stem}.${info.ext}"
+    let thumb_key = "${stem}_thumb.jpg"
+
+    save_media_pair(cfg.data_dir, storage_key, thumb_key, img_bytes, thumb.view_of()) catch {
+        err => return json_error(500, "storage_error", std.text.show(err), req_id),
+    }
+
+    let byte_size = img_bytes.len().to_i64()
+    let width = info.width.to_i64()
+    let height = info.height.to_i64()
+    let mime = info.mime_type.clone()
+    let row = sql.tx_write() { mut tx =>
+        tx.returning_one<PocImageRow>(
+            sql"INSERT INTO poc_images (item_id, storage_key, thumb_key, mime_type, byte_size, width, height) VALUES (CAST($item_id AS uuid), $storage_key, $thumb_key, $mime, $byte_size, $width, $height) RETURNING id::text AS id, item_id::text AS item_id, storage_key, thumb_key, mime_type, byte_size, width, height, created_at::text AS created_at"
+        )?
+    } catch {
+        err => {
+            remove_media_file(cfg.data_dir, "originals", storage_key)
+            remove_media_file(cfg.data_dir, "thumbnails", thumb_key)
+            return json_error(500, "db_error", std.text.show(err), req_id)
+        },
+    }
+    http.Response.json(201, row)
+}
+
+fn handle_get_image(req: http.Request, cfg: PocConfig, req_id: str, thumb: bool) -> http.Response needs { sql.Db, std.sys.Fs } {
+    let img_id = req.param(0) ?? ""
+    if !is_valid_uuid(img_id) {
+        return json_error(400, "invalid_id", "image id must be a valid UUID", req_id)
+    }
+    let found = sql"SELECT id::text AS id, item_id::text AS item_id, storage_key, thumb_key, mime_type, byte_size, width, height, created_at::text AS created_at FROM poc_images WHERE id = CAST($img_id AS uuid)"
+        .query_opt<PocImageRow>() catch {
+            err => return json_error(500, "db_error", std.text.show(err), req_id),
+        }
+    let .Some(row) = found else {
+        return json_error(404, "not_found", "image not found", req_id)
+    }
+    let (subdir, key, ctype) = if thumb {
+        ("thumbnails", row.thumb_key, "image/jpeg")
+    } else {
+        ("originals", row.storage_key, row.mime_type)
+    }
+    let data = read_media_file(cfg.data_dir, subdir, key) catch {
+        err => return json_error(500, "storage_error", std.text.show(err), req_id),
+    }
+    http.Response.bytes(200, move data)
+        .with_content_type(ctype)
+        .with_header("Cache-Control", "private, max-age=3600")
+}
+
+fn handle_tx_rollback(req_id: str) -> http.Response needs { sql.Db } {
+    let before = sql"SELECT count(*) AS cnt FROM poc_items".query_one<CountRow>() catch {
+        err => return json_error(500, "db_error", std.text.show(err), req_id),
+    }
+    let tx_failed = try {
+        let _: i64 = sql.tx_write<i64>() { mut tx =>
+            let _ = tx.exec(sql"INSERT INTO poc_items (model, manufacturer) VALUES ('ROLLBACK_SENTINEL', 'TEST_BRAND')")?
+            // Violate CHECK (price_nzd >= 0) to force rollback of the entire transaction
+            let _ = tx.exec(sql"INSERT INTO poc_items (model, manufacturer, price_nzd) VALUES ('BAD', 'TEST', -5.00)")?
+            0i64
+        }?
+        false
+    } catch {
+        err => {
+            let _ = err
+            true
+        },
+    }
+    let after = sql"SELECT count(*) AS cnt FROM poc_items".query_one<CountRow>() catch {
+        err => return json_error(500, "db_error", std.text.show(err), req_id),
+    }
+    http.Response.json(200, TxRollbackResp {
+        rolled_back: tx_failed && before.cnt == after.cnt,
+        count_before: before.cnt,
+        count_after: after.cnt,
+    })
+}
+
+pub layer PocApp(cfg: PocConfig): http.App needs { sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let rts = endpoints()
+        for i in 0..rts.len() {
+            b.add_endpoint(rts[i], i.to_u32())?
+        }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let start_ns = std.sys.Clock.now()
+        let req_id = req.header("X-Request-Id") ?? generate_request_id()
+        if http.unmatched_response(req) is .Some(res) {
+            return res.with_header("X-Request-Id", req_id)
+        }
+        let ans = match req.route_id() {
+            0u32 => handle_health(req_id),
+            2u32 => http.Response.text(200, http.openapi(endpoints())).with_content_type("application/json"),
+            route_id => {
+                let auth_user = authenticate(req, cfg) catch {
+                    err => return json_error(401, "unauthorized", err.message, req_id).with_header("X-Request-Id", req_id),
+                }
+                match route_id {
+                    1u32 => http.Response.json(200, MeResp { user: auth_user, source_header: cfg.auth_user_header.clone() }),
+                    3u32 => handle_list_items(req, req_id),
+                    4u32 => handle_create_item(req, req_id),
+                    5u32 => handle_get_item(req, req_id),
+                    6u32 => handle_upload_image(req, cfg, req_id),
+                    7u32 => handle_get_image(req, cfg, req_id, false),
+                    8u32 => handle_get_image(req, cfg, req_id, true),
+                    9u32 => handle_tx_rollback(req_id),
+                    _ => json_error(404, "not_found", "route not found", req_id),
+                }
+            },
+        }
+        let duration_us = (std.sys.Clock.now() - start_ns) / 1000
+        let ts_ms = start_ns / 1_000_000
+        let log_json = std.json.encode(LogLine {
+            ts_ms: ts_ms,
+            request_id: req_id.clone(),
+            method: std.text.show(req.method()),
+            route: "${req.route_id()}",
+            status: ans.status,
+            duration_us: duration_us,
+        })
+        std.sys.Stdio.eprintln(log_json)
+        ans.with_header("X-Request-Id", req_id)
+    }
+}
+
+pub fn load_config() -> PocConfig needs { std.sys.Env } {
+    let db_url = std.sys.Env.var("DATABASE_URL") ?? "postgres://castline@127.0.0.1:54329/castline_test?sslmode=disable"
+    let data_dir = std.sys.Env.var("POC_DATA_DIR") ?? "/tmp/castline-poc-media"
+    let port_str = std.sys.Env.var("PORT") ?? "8090"
+    let port = (std.num.parse_u64(port_str) catch {
+        std.Malformed { .. } => 8090,
+        std.Overflow { .. } => 8090,
+    }).to_u16()
+    let bind_all = (std.sys.Env.var("HOST") ?? "127.0.0.1") == "0.0.0.0"
+    let host_addr = if bind_all { http.ANY_ADDR } else { http.LOOPBACK }
+    let auth_header = std.sys.Env.var("AUTH_USER_HEADER") ?? "Remote-User"
+    let proxy_secret = std.sys.Env.var("AUTH_PROXY_SECRET") ?? ""
+    let req_auth_env = std.sys.Env.var("AUTH_REQUIRED") ?? "true"
+    let require_auth = req_auth_env != "false" && req_auth_env != "0"
+    PocConfig {
+        host_addr: host_addr,
+        port: port,
+        database_url: db_url,
+        data_dir: data_dir,
+        auth_user_header: auth_header,
+        auth_proxy_secret: proxy_secret,
+        require_auth: require_auth,
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let cfg = load_config()
+        let code: u8 = try {
+            let pool = sql.pg.Pool.open_url(cfg.database_url)?
+            defer pool.close()
+            provide { sql.pg.Pooled(pool) } {
+                init_poc_schema()?
+                ensure_media_dirs(cfg.data_dir) catch {
+                    err => {
+                        std.sys.Stdio.eprintln("error: media dir setup failed: ${std.text.show(err)}")
+                        return 1u8
+                    },
+                }
+                let serve_rc: u8 = try {
+                    let listener = http.listen_on(cfg.host_addr, cfg.port)?
+                    defer { std.sys.Net.close(move listener) ?? () }
+                    let signals = std.sys.Signals.open([.Int, .Term])?
+                    defer signals.close() ?? ()
+                    let opts = http.ServeOptions {
+                        addr: cfg.host_addr,
+                        config: http.Config { max_body: MAX_IMAGE_BYTES + 1024 * 1024 },
+                        drain_ms: 5000,
+                    }
+                    provide { PocApp(cfg) } {
+                        std.sys.Stdio.eprintln("{\"event\":\"startup\",\"port\":${cfg.port},\"data_dir\":\"${cfg.data_dir}\"}")
+                        http.serve_on_signals(listener, signals, opts, { _ => .Continue })?
+                        std.sys.Stdio.eprintln("{\"event\":\"shutdown\",\"status\":\"clean\"}")
+                    }
+                    0u8
+                } catch {
+                    std.sys.IoError { .. } => {
+                        std.sys.Stdio.eprintln("fatal: failed to bind/serve HTTP")
+                        1u8
+                    },
+                    _ => {
+                        std.sys.Stdio.eprintln("fatal: HTTP route conflict")
+                        1u8
+                    },
+                }
+                serve_rc
+            }
+        } catch {
+            err => {
+                std.sys.Stdio.eprintln("fatal sql error: ${std.text.show(err)}")
+                1u8
+            },
+        }
+        code
+    }
+}

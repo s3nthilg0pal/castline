@@ -1,0 +1,457 @@
+namespace castline_api
+
+// Validation for collection creation, updates, and query filter parameters.
+
+pub struct ValidatedCarData {
+    pub vehicle_model: str,
+    pub diecast_manufacturer_id: str,
+    pub vehicle_manufacturer_id: Option<str>,
+    pub vehicle_generation: Option<str>,
+    pub vehicle_year: Option<i64>,
+    pub category_id: Option<str>,
+    pub colour: Option<str>,
+    pub livery: Option<str>,
+    pub country_of_origin: Option<str>,
+    pub scale_id: Option<str>,
+    pub series_id: Option<str>,
+    pub casting_number: Option<str>,
+    pub product_number: Option<str>,
+    pub release_year: Option<i64>,
+    pub edition_id: Option<str>,
+    pub variant: Option<str>,
+    pub material: Option<str>,
+    pub production_quantity: Option<i64>,
+    pub production_number: Option<i64>,
+    pub packaging_type: Option<str>,
+    pub quantity: i64,
+    pub purchase_date: Option<str>,
+    pub purchase_price: Option<str>,
+    pub purchase_currency: str,
+    pub purchased_from: Option<str>,
+    pub vehicle_condition: Option<str>,
+    pub packaging_condition: Option<str>,
+    pub ownership_status: str,
+    pub location_id: Option<str>,
+    pub notes: Option<str>,
+    pub reference_links: str,
+    pub custom_attributes: str,
+    pub is_favourite: bool,
+    pub tag_ids: Option<Vec<str>>,
+}
+
+pub struct ValidationError {
+    pub message: str,
+}
+
+impl std.Show for ValidationError {
+    fn show(e: ValidationError, mut s: str) { s.push(e.message) }
+}
+
+pub fn is_valid_ownership_status(s: str) -> bool {
+    s == "owned" || s == "lent" || s == "sold" || s == "gifted" || s == "archived"
+}
+
+fn check_opt_uuid(val: Option<str>, field: str) -> Option<str> fails { ValidationError } {
+    match val {
+        .Some(s) => {
+            let t = s.trim()
+            if t.is_empty() {
+                .None
+            } else if is_valid_uuid(t) {
+                .Some(t.clone())
+            } else {
+                fail ValidationError { message: "$field must be a valid UUID" }
+            }
+        },
+        .None => .None,
+    }
+}
+
+fn check_opt_str(val: Option<str>) -> Option<str> {
+    match val {
+        .Some(s) => {
+            let t = s.trim()
+            if t.is_empty() { .None } else { .Some(t.clone()) }
+        },
+        .None => .None,
+    }
+}
+
+fn check_opt_i32_range(val: Option<i32>, lo: i32, hi: i32, field: str) -> Option<i64> fails { ValidationError } {
+    match val {
+        .Some(n) => {
+            if n < lo || n > hi {
+                fail ValidationError { message: "$field must be between $lo and $hi" }
+            }
+            .Some(n.to_i64())
+        },
+        .None => .None,
+    }
+}
+
+fn check_opt_pos_i32(val: Option<i32>, field: str) -> Option<i64> fails { ValidationError } {
+    match val {
+        .Some(n) => {
+            if n <= 0 {
+                fail ValidationError { message: "$field must be greater than zero" }
+            }
+            .Some(n.to_i64())
+        },
+        .None => .None,
+    }
+}
+
+fn check_tag_ids(val: Option<Vec<str>>) -> Option<Vec<str>> fails { ValidationError } {
+    match val {
+        .Some(ids) => {
+            let out: Vec<str> = []
+            for i in 0..ids.len() {
+                let .Some(raw) = ids.get_view(i) else { continue }
+                let t = raw.trim()
+                if !is_valid_uuid(t) {
+                    fail ValidationError { message: "all tag_ids must be valid UUIDs" }
+                }
+                out.push(t.clone())
+            }
+            .Some(out)
+        },
+        .None => .None,
+    }
+}
+
+pub fn validate_create_car(req: CreateCarReq) -> ValidatedCarData fails { ValidationError } {
+    let model = req.vehicle_model.trim()
+    if model.is_empty() {
+        fail ValidationError { message: "vehicle_model is required" }
+    }
+    let dm_id = req.diecast_manufacturer_id.trim()
+    if !is_valid_uuid(dm_id) {
+        fail ValidationError { message: "diecast_manufacturer_id must be a valid UUID" }
+    }
+
+    let qty = (req.quantity ?? 1i32).to_i64()
+    if qty < 0 {
+        fail ValidationError { message: "quantity must be zero or greater" }
+    }
+
+    let currency = match req.purchase_currency {
+        .Some(c) => {
+            let t = c.trim()
+            if t.is_empty() {
+                "NZD"
+            } else if is_valid_currency(t) {
+                t.clone()
+            } else {
+                fail ValidationError { message: "purchase_currency must be a 3-letter uppercase ISO code" }
+            }
+        },
+        .None => "NZD",
+    }
+
+    let status = match req.ownership_status {
+        .Some(s) => {
+            let t = s.trim()
+            if is_valid_ownership_status(t) {
+                t.clone()
+            } else {
+                fail ValidationError { message: "invalid ownership_status" }
+            }
+        },
+        .None => "owned",
+    }
+
+    let p_date: Option<str> = match check_opt_str(req.purchase_date) {
+        .Some(d) => {
+            if !is_valid_iso_date(d) {
+                fail ValidationError { message: "purchase_date must be YYYY-MM-DD" }
+            }
+            .Some(d)
+        },
+        .None => .None,
+    }
+
+    let p_price: Option<str> = match check_opt_str(req.purchase_price) {
+        .Some(p) => {
+            if !is_valid_numeric_str(p) {
+                fail ValidationError { message: "purchase_price must be a non-negative decimal number" }
+            }
+            .Some(p)
+        },
+        .None => .None,
+    }
+
+    let ref_links = match check_opt_str(req.reference_links) {
+        .Some(s) => s,
+        .None => "[]",
+    }
+    let custom_attrs = match check_opt_str(req.custom_attributes) {
+        .Some(s) => s,
+        .None => "{}",
+    }
+
+    ValidatedCarData {
+        vehicle_model: model.clone(),
+        diecast_manufacturer_id: dm_id.clone(),
+        vehicle_manufacturer_id: check_opt_uuid(req.vehicle_manufacturer_id, "vehicle_manufacturer_id")?,
+        vehicle_generation: check_opt_str(req.vehicle_generation),
+        vehicle_year: check_opt_i32_range(req.vehicle_year, 1880i32, 2100i32, "vehicle_year")?,
+        category_id: check_opt_uuid(req.category_id, "category_id")?,
+        colour: check_opt_str(req.colour),
+        livery: check_opt_str(req.livery),
+        country_of_origin: check_opt_str(req.country_of_origin),
+        scale_id: check_opt_uuid(req.scale_id, "scale_id")?,
+        series_id: check_opt_uuid(req.series_id, "series_id")?,
+        casting_number: check_opt_str(req.casting_number),
+        product_number: check_opt_str(req.product_number),
+        release_year: check_opt_i32_range(req.release_year, 1900i32, 2100i32, "release_year")?,
+        edition_id: check_opt_uuid(req.edition_id, "edition_id")?,
+        variant: check_opt_str(req.variant),
+        material: check_opt_str(req.material),
+        production_quantity: check_opt_pos_i32(req.production_quantity, "production_quantity")?,
+        production_number: check_opt_pos_i32(req.production_number, "production_number")?,
+        packaging_type: check_opt_str(req.packaging_type),
+        quantity: qty,
+        purchase_date: p_date,
+        purchase_price: p_price,
+        purchase_currency: currency,
+        purchased_from: check_opt_str(req.purchased_from),
+        vehicle_condition: check_opt_str(req.vehicle_condition),
+        packaging_condition: check_opt_str(req.packaging_condition),
+        ownership_status: status,
+        location_id: check_opt_uuid(req.location_id, "location_id")?,
+        notes: check_opt_str(req.notes),
+        reference_links: ref_links,
+        custom_attributes: custom_attrs,
+        is_favourite: req.is_favourite ?? false,
+        tag_ids: check_tag_ids(req.tag_ids)?,
+    }
+}
+
+pub fn merge_update_car(existing: CarDetailRow, req: UpdateCarReq) -> ValidatedCarData fails { ValidationError } {
+    let model = match req.vehicle_model {
+        .Some(m) => {
+            let t = m.trim()
+            if t.is_empty() { fail ValidationError { message: "vehicle_model cannot be empty" } }
+            t.clone()
+        },
+        .None => existing.vehicle_model.clone(),
+    }
+    let dm_id = match req.diecast_manufacturer_id {
+        .Some(d) => {
+            let t = d.trim()
+            if !is_valid_uuid(t) { fail ValidationError { message: "diecast_manufacturer_id must be a valid UUID" } }
+            t.clone()
+        },
+        .None => existing.diecast_manufacturer_id.clone(),
+    }
+    let vm_id = match req.vehicle_manufacturer_id {
+        .Some(_) => check_opt_uuid(req.vehicle_manufacturer_id, "vehicle_manufacturer_id")?,
+        .None => existing.vehicle_manufacturer_id.clone(),
+    }
+    let v_gen = if req.vehicle_generation.is_some() { check_opt_str(req.vehicle_generation) } else { existing.vehicle_generation.clone() }
+    let v_year = match req.vehicle_year {
+        .Some(_) => check_opt_i32_range(req.vehicle_year, 1880i32, 2100i32, "vehicle_year")?,
+        .None => existing.vehicle_year.map { move y => y.to_i64() },
+    }
+    let cat_id = match req.category_id {
+        .Some(_) => check_opt_uuid(req.category_id, "category_id")?,
+        .None => existing.category_id.clone(),
+    }
+    let colour = if req.colour.is_some() { check_opt_str(req.colour) } else { existing.colour.clone() }
+    let livery = if req.livery.is_some() { check_opt_str(req.livery) } else { existing.livery.clone() }
+    let origin = if req.country_of_origin.is_some() { check_opt_str(req.country_of_origin) } else { existing.country_of_origin.clone() }
+    let scale_id = match req.scale_id {
+        .Some(_) => check_opt_uuid(req.scale_id, "scale_id")?,
+        .None => existing.scale_id.clone(),
+    }
+    let series_id = match req.series_id {
+        .Some(_) => check_opt_uuid(req.series_id, "series_id")?,
+        .None => existing.series_id.clone(),
+    }
+    let casting = if req.casting_number.is_some() { check_opt_str(req.casting_number) } else { existing.casting_number.clone() }
+    let prod_no = if req.product_number.is_some() { check_opt_str(req.product_number) } else { existing.product_number.clone() }
+    let rel_year = match req.release_year {
+        .Some(_) => check_opt_i32_range(req.release_year, 1900i32, 2100i32, "release_year")?,
+        .None => existing.release_year.map { move y => y.to_i64() },
+    }
+    let ed_id = match req.edition_id {
+        .Some(_) => check_opt_uuid(req.edition_id, "edition_id")?,
+        .None => existing.edition_id.clone(),
+    }
+    let variant = if req.variant.is_some() { check_opt_str(req.variant) } else { existing.variant.clone() }
+    let material = if req.material.is_some() { check_opt_str(req.material) } else { existing.material.clone() }
+    let prod_qty = match req.production_quantity {
+        .Some(_) => check_opt_pos_i32(req.production_quantity, "production_quantity")?,
+        .None => existing.production_quantity.map { move y => y.to_i64() },
+    }
+    let prod_num = match req.production_number {
+        .Some(_) => check_opt_pos_i32(req.production_number, "production_number")?,
+        .None => existing.production_number.map { move y => y.to_i64() },
+    }
+    let pkg = if req.packaging_type.is_some() { check_opt_str(req.packaging_type) } else { existing.packaging_type.clone() }
+    let qty = match req.quantity {
+        .Some(n) => {
+            if n < 0 { fail ValidationError { message: "quantity must be zero or greater" } }
+            n.to_i64()
+        },
+        .None => existing.quantity.to_i64(),
+    }
+    let p_date: Option<str> = match req.purchase_date {
+        .Some(_) => match check_opt_str(req.purchase_date) {
+            .Some(d) => {
+                if !is_valid_iso_date(d) { fail ValidationError { message: "purchase_date must be YYYY-MM-DD" } }
+                Option.Some(d)
+            },
+            .None => Option.None,
+        },
+        .None => existing.purchase_date.clone(),
+    }
+    let p_price: Option<str> = match req.purchase_price {
+        .Some(_) => match check_opt_str(req.purchase_price) {
+            .Some(p) => {
+                if !is_valid_numeric_str(p) { fail ValidationError { message: "purchase_price must be a non-negative decimal number" } }
+                Option.Some(p)
+            },
+            .None => Option.None,
+        },
+        .None => existing.purchase_price.clone(),
+    }
+    let currency = match req.purchase_currency {
+        .Some(c) => {
+            let t = c.trim()
+            if !is_valid_currency(t) { fail ValidationError { message: "purchase_currency must be a 3-letter uppercase ISO code" } }
+            t.clone()
+        },
+        .None => existing.purchase_currency.clone(),
+    }
+    let seller = if req.purchased_from.is_some() { check_opt_str(req.purchased_from) } else { existing.purchased_from.clone() }
+    let v_cond = if req.vehicle_condition.is_some() { check_opt_str(req.vehicle_condition) } else { existing.vehicle_condition.clone() }
+    let p_cond = if req.packaging_condition.is_some() { check_opt_str(req.packaging_condition) } else { existing.packaging_condition.clone() }
+    let status = match req.ownership_status {
+        .Some(s) => {
+            let t = s.trim()
+            if !is_valid_ownership_status(t) { fail ValidationError { message: "invalid ownership_status" } }
+            t.clone()
+        },
+        .None => existing.ownership_status.clone(),
+    }
+    let loc_id = match req.location_id {
+        .Some(_) => check_opt_uuid(req.location_id, "location_id")?,
+        .None => existing.location_id.clone(),
+    }
+    let notes = if req.notes.is_some() { check_opt_str(req.notes) } else { existing.notes.clone() }
+    let ref_links = match check_opt_str(req.reference_links) {
+        .Some(s) => s,
+        .None => existing.reference_links.clone(),
+    }
+    let custom_attrs = match check_opt_str(req.custom_attributes) {
+        .Some(s) => s,
+        .None => existing.custom_attributes.clone(),
+    }
+    let fav = req.is_favourite ?? existing.is_favourite
+
+    ValidatedCarData {
+        vehicle_model: model,
+        diecast_manufacturer_id: dm_id,
+        vehicle_manufacturer_id: vm_id,
+        vehicle_generation: v_gen,
+        vehicle_year: v_year,
+        category_id: cat_id,
+        colour: colour,
+        livery: livery,
+        country_of_origin: origin,
+        scale_id: scale_id,
+        series_id: series_id,
+        casting_number: casting,
+        product_number: prod_no,
+        release_year: rel_year,
+        edition_id: ed_id,
+        variant: variant,
+        material: material,
+        production_quantity: prod_qty,
+        production_number: prod_num,
+        packaging_type: pkg,
+        quantity: qty,
+        purchase_date: p_date,
+        purchase_price: p_price,
+        purchase_currency: currency,
+        purchased_from: seller,
+        vehicle_condition: v_cond,
+        packaging_condition: p_cond,
+        ownership_status: status,
+        location_id: loc_id,
+        notes: notes,
+        reference_links: ref_links,
+        custom_attributes: custom_attrs,
+        is_favourite: fav,
+        tag_ids: check_tag_ids(req.tag_ids)?,
+    }
+}
+
+pub fn parse_filter_params(q_str: str) -> CarFilterParams fails { ValidationError } {
+    let limit = match query_i64(q_str, "limit") catch { err => fail ValidationError { message: err.message } } {
+        .Some(n) => {
+            if n < 1 || n > 100 { fail ValidationError { message: "limit must be between 1 and 100" } }
+            n
+        },
+        .None => 48i64,
+    }
+    let offset = match query_i64(q_str, "offset") catch { err => fail ValidationError { message: err.message } } {
+        .Some(n) => {
+            if n < 0 { fail ValidationError { message: "offset must be non-negative" } }
+            n
+        },
+        .None => 0i64,
+    }
+    let release_year = query_i64(q_str, "release_year") catch { err => fail ValidationError { message: err.message } }
+    let p_from: Option<str> = match query_param(q_str, "purchase_date_from") {
+        .Some(d) => {
+            if !is_valid_iso_date(d) { fail ValidationError { message: "purchase_date_from must be YYYY-MM-DD" } }
+            .Some(d)
+        },
+        .None => .None,
+    }
+    let p_to: Option<str> = match query_param(q_str, "purchase_date_to") {
+        .Some(d) => {
+            if !is_valid_iso_date(d) { fail ValidationError { message: "purchase_date_to must be YYYY-MM-DD" } }
+            .Some(d)
+        },
+        .None => .None,
+    }
+    let status: Option<str> = match query_param(q_str, "ownership_status") {
+        .Some(s) => {
+            if !is_valid_ownership_status(s) { fail ValidationError { message: "invalid ownership_status" } }
+            .Some(s)
+        },
+        .None => .None,
+    }
+    let sort = query_param(q_str, "sort") ?? "created_desc"
+
+    CarFilterParams {
+        q: query_param(q_str, "q"),
+        vehicle_manufacturer_id: check_opt_uuid(query_param(q_str, "vehicle_manufacturer_id"), "vehicle_manufacturer_id")?,
+        diecast_manufacturer_id: check_opt_uuid(query_param(q_str, "diecast_manufacturer_id"), "diecast_manufacturer_id")?,
+        scale_id: check_opt_uuid(query_param(q_str, "scale_id"), "scale_id")?,
+        series_id: check_opt_uuid(query_param(q_str, "series_id"), "series_id")?,
+        edition_id: check_opt_uuid(query_param(q_str, "edition_id"), "edition_id")?,
+        category_id: check_opt_uuid(query_param(q_str, "category_id"), "category_id")?,
+        location_id: check_opt_uuid(query_param(q_str, "location_id"), "location_id")?,
+        include_location_descendants: query_bool(q_str, "include_descendants") ?? false,
+        unassigned: query_bool(q_str, "unassigned") ?? false,
+        tag_id: check_opt_uuid(query_param(q_str, "tag_id"), "tag_id")?,
+        colour: query_param(q_str, "colour"),
+        vehicle_condition: query_param(q_str, "vehicle_condition"),
+        packaging_condition: query_param(q_str, "packaging_condition"),
+        ownership_status: status,
+        release_year: release_year,
+        purchase_date_from: p_from,
+        purchase_date_to: p_to,
+        is_favourite: query_bool(q_str, "is_favourite"),
+        include_archived: query_bool(q_str, "include_archived") ?? false,
+        archived_only: query_bool(q_str, "archived_only") ?? false,
+        has_images: query_bool(q_str, "has_images"),
+        sort: sort,
+        limit: limit,
+        offset: offset,
+    }
+}

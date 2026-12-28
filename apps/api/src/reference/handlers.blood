@@ -1,0 +1,300 @@
+namespace castline_api
+
+// Handlers for reference data and persisted application settings.
+
+fn clean_opt_str(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => {
+            let t = s.trim()
+            if t.is_empty() { .None } else { .Some(t.clone()) }
+        },
+        .None => .None,
+    }
+}
+
+pub fn handle_list_vehicle_manufacturers(req_id: str) -> http.Response needs { sql.Db } {
+    let rows = sql"""
+SELECT vm.id::text AS id, vm.name, vm.country, vm.notes,
+       count(c.id) FILTER (WHERE c.archived_at IS NULL) AS car_count
+FROM vehicle_manufacturers vm
+LEFT JOIN cars c ON c.vehicle_manufacturer_id = vm.id
+GROUP BY vm.id
+ORDER BY lower(vm.name) ASC
+""".query_as<VehicleManufacturerDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, rows)
+}
+
+pub fn handle_create_vehicle_manufacturer(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let body = decode_json_body<CreateVehicleManufacturerReq>(req, req_id) catch { res => return res }
+    let name = body.name.trim()
+    if name.is_empty() {
+        return json_error(422, "validation_error", "name is required", req_id)
+    }
+    let country = clean_opt_str(body.country)
+    let notes = clean_opt_str(body.notes)
+    let created = sql"""
+INSERT INTO vehicle_manufacturers (name, country, notes)
+VALUES ($name, $country, $notes)
+RETURNING id::text AS id, name, country, notes, 0::bigint AS car_count
+""".returning_one<VehicleManufacturerDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(201, created)
+}
+
+pub fn handle_list_diecast_manufacturers(req_id: str) -> http.Response needs { sql.Db } {
+    let rows = sql"""
+SELECT dm.id::text AS id, dm.name, dm.country, dm.website, dm.notes,
+       count(c.id) FILTER (WHERE c.archived_at IS NULL) AS car_count
+FROM diecast_manufacturers dm
+LEFT JOIN cars c ON c.diecast_manufacturer_id = dm.id
+GROUP BY dm.id
+ORDER BY lower(dm.name) ASC
+""".query_as<DiecastManufacturerDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, rows)
+}
+
+pub fn handle_create_diecast_manufacturer(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let body = decode_json_body<CreateDiecastManufacturerReq>(req, req_id) catch { res => return res }
+    let name = body.name.trim()
+    if name.is_empty() {
+        return json_error(422, "validation_error", "name is required", req_id)
+    }
+    let country = clean_opt_str(body.country)
+    let website = clean_opt_str(body.website)
+    let notes = clean_opt_str(body.notes)
+    let created = sql"""
+INSERT INTO diecast_manufacturers (name, country, website, notes)
+VALUES ($name, $country, $website, $notes)
+RETURNING id::text AS id, name, country, website, notes, 0::bigint AS car_count
+""".returning_one<DiecastManufacturerDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(201, created)
+}
+
+pub fn handle_list_series(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let q_str = decode_query_string(req, req_id) catch { res => return res }
+    let mfr_id = query_param(q_str, "diecast_manufacturer_id")
+    let out: Vec<SeriesDto> = match mfr_id {
+        .Some(mid) => {
+            if !is_valid_uuid(mid) {
+                return json_error(400, "invalid_id", "diecast_manufacturer_id must be a valid UUID", req_id)
+            }
+            sql"""
+SELECT s.id::text AS id, s.diecast_manufacturer_id::text AS diecast_manufacturer_id,
+       dm.name AS diecast_manufacturer_name, s.name, s.description,
+       count(c.id) FILTER (WHERE c.archived_at IS NULL) AS car_count
+FROM series s
+INNER JOIN diecast_manufacturers dm ON dm.id = s.diecast_manufacturer_id
+LEFT JOIN cars c ON c.series_id = s.id
+WHERE s.diecast_manufacturer_id = CAST($mid AS uuid)
+GROUP BY s.id, dm.name
+ORDER BY lower(s.name) ASC
+""".query_as<SeriesDto>() catch { err => return map_sql_error(err, req_id) }
+        },
+        .None => sql"""
+SELECT s.id::text AS id, s.diecast_manufacturer_id::text AS diecast_manufacturer_id,
+       dm.name AS diecast_manufacturer_name, s.name, s.description,
+       count(c.id) FILTER (WHERE c.archived_at IS NULL) AS car_count
+FROM series s
+INNER JOIN diecast_manufacturers dm ON dm.id = s.diecast_manufacturer_id
+LEFT JOIN cars c ON c.series_id = s.id
+GROUP BY s.id, dm.name
+ORDER BY lower(dm.name) ASC, lower(s.name) ASC
+""".query_as<SeriesDto>() catch { err => return map_sql_error(err, req_id) },
+    }
+    http.Response.json(200, out)
+}
+
+pub fn handle_create_series(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let body = decode_json_body<CreateSeriesReq>(req, req_id) catch { res => return res }
+    let name = body.name.trim()
+    let mfr_id = body.diecast_manufacturer_id.trim()
+    if name.is_empty() || !is_valid_uuid(mfr_id) {
+        return json_error(422, "validation_error", "valid diecast_manufacturer_id and name are required", req_id)
+    }
+    let descr = clean_opt_str(body.description)
+    let created = sql"""
+WITH ins AS (
+    INSERT INTO series (diecast_manufacturer_id, name, description)
+    VALUES (CAST($mfr_id AS uuid), $name, $descr)
+    RETURNING id, diecast_manufacturer_id, name, description
+)
+SELECT ins.id::text AS id, ins.diecast_manufacturer_id::text AS diecast_manufacturer_id,
+       dm.name AS diecast_manufacturer_name, ins.name, ins.description, 0::bigint AS car_count
+FROM ins
+INNER JOIN diecast_manufacturers dm ON dm.id = ins.diecast_manufacturer_id
+""".query_one<SeriesDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(201, created)
+}
+
+pub fn handle_list_scales(req_id: str) -> http.Response needs { sql.Db } {
+    let rows = sql"""
+SELECT sc.id::text AS id, sc.label, sc.sort_order,
+       count(c.id) FILTER (WHERE c.archived_at IS NULL) AS car_count
+FROM scales sc
+LEFT JOIN cars c ON c.scale_id = sc.id
+GROUP BY sc.id
+ORDER BY sc.sort_order ASC, lower(sc.label) ASC
+""".query_as<ScaleDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, rows)
+}
+
+pub fn handle_create_scale(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let body = decode_json_body<CreateScaleReq>(req, req_id) catch { res => return res }
+    let label = body.label.trim()
+    if label.is_empty() {
+        return json_error(422, "validation_error", "label is required", req_id)
+    }
+    let sort_order = (body.sort_order ?? 100i32).to_i64()
+    let created = sql"""
+INSERT INTO scales (label, sort_order)
+VALUES ($label, $sort_order)
+RETURNING id::text AS id, label, sort_order, 0::bigint AS car_count
+""".returning_one<ScaleDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(201, created)
+}
+
+pub fn handle_list_editions(req_id: str) -> http.Response needs { sql.Db } {
+    let rows = sql"""
+SELECT e.id::text AS id, e.name, e.slug, e.color, e.is_system,
+       count(c.id) FILTER (WHERE c.archived_at IS NULL) AS car_count
+FROM editions e
+LEFT JOIN cars c ON c.edition_id = e.id
+GROUP BY e.id
+ORDER BY e.is_system DESC, lower(e.name) ASC
+""".query_as<EditionDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, rows)
+}
+
+pub fn handle_create_edition(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let body = decode_json_body<CreateEditionReq>(req, req_id) catch { res => return res }
+    let name = body.name.trim()
+    if name.is_empty() {
+        return json_error(422, "validation_error", "name is required", req_id)
+    }
+    let slug = slugify(name)
+    let color = clean_opt_str(body.color)
+    let created = sql"""
+INSERT INTO editions (name, slug, color, is_system)
+VALUES ($name, $slug, $color, FALSE)
+RETURNING id::text AS id, name, slug, color, is_system, 0::bigint AS car_count
+""".returning_one<EditionDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(201, created)
+}
+
+pub fn handle_list_categories(req_id: str) -> http.Response needs { sql.Db } {
+    let rows = sql"""
+SELECT cat.id::text AS id, cat.name,
+       count(c.id) FILTER (WHERE c.archived_at IS NULL) AS car_count
+FROM categories cat
+LEFT JOIN cars c ON c.category_id = cat.id
+GROUP BY cat.id
+ORDER BY lower(cat.name) ASC
+""".query_as<CategoryDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, rows)
+}
+
+pub fn handle_create_category(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let body = decode_json_body<CreateCategoryReq>(req, req_id) catch { res => return res }
+    let name = body.name.trim()
+    if name.is_empty() {
+        return json_error(422, "validation_error", "name is required", req_id)
+    }
+    let created = sql"""
+INSERT INTO categories (name)
+VALUES ($name)
+RETURNING id::text AS id, name, 0::bigint AS car_count
+""".returning_one<CategoryDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(201, created)
+}
+
+pub fn handle_list_tags(req_id: str) -> http.Response needs { sql.Db } {
+    let rows = sql"""
+SELECT t.id::text AS id, t.name, t.color,
+       count(ct.car_id) AS car_count
+FROM tags t
+LEFT JOIN car_tags ct ON ct.tag_id = t.id
+GROUP BY t.id
+ORDER BY lower(t.name) ASC
+""".query_as<TagDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, rows)
+}
+
+pub fn handle_create_tag(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let body = decode_json_body<CreateTagReq>(req, req_id) catch { res => return res }
+    let name = body.name.trim()
+    if name.is_empty() {
+        return json_error(422, "validation_error", "name is required", req_id)
+    }
+    let color = clean_opt_str(body.color)
+    let created = sql"""
+INSERT INTO tags (name, color)
+VALUES ($name, $color)
+RETURNING id::text AS id, name, color, 0::bigint AS car_count
+""".returning_one<TagDto>() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(201, created)
+}
+
+fn load_settings() -> SettingsDto needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT key, value::text AS value FROM settings".query_as<SettingRow>()?
+    let currency = "NZD"
+    let view = "gallery"
+    let density = "comfortable"
+    for i in 0..rows.len() {
+        let .Some(r) = rows.get_view(i) else { continue }
+        let decoded = std.json.decode<str>(r.value) catch { std.json.Bad { .. } => continue }
+        if r.key == "defaultCurrency" && is_valid_currency(decoded) {
+            currency = decoded
+        } else if r.key == "collectionView" {
+            view = decoded
+        } else if r.key == "galleryDensity" {
+            density = decoded
+        }
+    }
+    SettingsDto {
+        defaultCurrency: currency,
+        collectionView: view,
+        galleryDensity: density,
+    }
+}
+
+pub fn handle_get_settings(req_id: str) -> http.Response needs { sql.Db } {
+    let s = load_settings() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, s)
+}
+
+pub fn handle_update_settings(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let body = decode_json_body<UpdateSettingsReq>(req, req_id) catch { res => return res }
+    if body.defaultCurrency is .Some(c) {
+        let cu = c.trim()
+        if !is_valid_currency(cu) {
+            return json_error(422, "validation_error", "defaultCurrency must be a 3-letter uppercase ISO currency code", req_id)
+        }
+    }
+    if body.collectionView is .Some(v) {
+        if v != "gallery" && v != "list" && v != "table" && v != "grouped" {
+            return json_error(422, "validation_error", "invalid collectionView", req_id)
+        }
+    }
+    if body.galleryDensity is .Some(d) {
+        if d != "compact" && d != "comfortable" && d != "large" {
+            return json_error(422, "validation_error", "invalid galleryDensity", req_id)
+        }
+    }
+    let updated = sql.tx_write<SettingsDto>() { mut tx =>
+        if body.defaultCurrency is .Some(c) {
+            let encoded = std.json.encode(c.trim().clone())
+            let _ = tx.exec(sql"INSERT INTO settings (key, value) VALUES ('defaultCurrency', CAST($encoded AS jsonb)) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")?
+        }
+        if body.collectionView is .Some(v) {
+            let encoded = std.json.encode(v.clone())
+            let _ = tx.exec(sql"INSERT INTO settings (key, value) VALUES ('collectionView', CAST($encoded AS jsonb)) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")?
+        }
+        if body.galleryDensity is .Some(d) {
+            let encoded = std.json.encode(d.clone())
+            let _ = tx.exec(sql"INSERT INTO settings (key, value) VALUES ('galleryDensity', CAST($encoded AS jsonb)) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")?
+        }
+        provide { sql.InTx(tx.id()) } {
+            load_settings()?
+        }
+    } catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, updated)
+}

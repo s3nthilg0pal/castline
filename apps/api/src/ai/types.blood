@@ -1,0 +1,79 @@
+namespace castline_api
+
+// Wire DTOs and API response types for OpenAI-compatible AI vision car identification.
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct AiStatusDto {
+    pub enabled: bool,
+    pub model: Option<str>,
+}
+
+@derive(std.Json)
+pub struct OpenAiMessage {
+    pub content: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct OpenAiChoice {
+    pub message: OpenAiMessage,
+}
+
+@derive(std.Json)
+pub struct OpenAiChatResponse {
+    pub choices: Vec<OpenAiChoice> = [],
+}
+
+@derive(std.Json)
+pub struct AiRawCarExtract {
+    pub vehicle_manufacturer: Option<str> = .None,
+    pub vehicle_model: Option<str> = .None,
+    pub vehicle_generation: Option<str> = .None,
+    pub vehicle_year: Option<i32> = .None,
+    pub category: Option<str> = .None,
+    pub colour: Option<str> = .None,
+    pub livery: Option<str> = .None,
+    pub country_of_origin: Option<str> = .None,
+    pub diecast_manufacturer: Option<str> = .None,
+    pub scale: Option<str> = .None,
+    pub series: Option<str> = .None,
+    pub casting_number: Option<str> = .None,
+    pub product_number: Option<str> = .None,
+    pub release_year: Option<i32> = .None,
+    pub edition: Option<str> = .None,
+    pub variant: Option<str> = .None,
+    pub material: Option<str> = .None,
+    pub packaging_type: Option<str> = .None,
+    pub notes: Option<str> = .None,
+    pub confidence: Option<str> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct CarIdentifyResponseDto {
+    pub vehicle_manufacturer: Option<str>,
+    pub vehicle_model: Option<str>,
+    pub vehicle_generation: Option<str>,
+    pub vehicle_year: Option<i32>,
+    pub category: Option<str>,
+    pub colour: Option<str>,
+    pub livery: Option<str>,
+    pub country_of_origin: Option<str>,
+    pub diecast_manufacturer: Option<str>,
+    pub scale: Option<str>,
+    pub series: Option<str>,
+    pub casting_number: Option<str>,
+    pub product_number: Option<str>,
+    pub release_year: Option<i32>,
+    pub edition: Option<str>,
+    pub variant: Option<str>,
+    pub material: Option<str>,
+    pub packaging_type: Option<str>,
+    pub notes: Option<str>,
+    pub confidence: Option<str>,
+    pub matched_vehicle_manufacturer_id: Option<str>,
+    pub matched_diecast_manufacturer_id: Option<str>,
+    pub matched_scale_id: Option<str>,
+    pub matched_series_id: Option<str>,
+    pub matched_edition_id: Option<str>,
+    pub matched_category_id: Option<str>,
+    pub model_used: str,
+}

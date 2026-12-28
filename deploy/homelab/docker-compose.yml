@@ -1,0 +1,123 @@
+# Castline — Homelab Docker Compose Deployment
+#
+# Default mode pulls pre-built GHCR images (published by .github/workflows/release.yml):
+#   cp .env.homelab.example .env
+#   # Edit .env with strong POSTGRES_PASSWORD & AUTH_PROXY_SECRET
+#   docker compose up -d db
+#   docker compose --profile migrate run --rm migrate
+#   docker compose up -d api web
+#
+# Local build override (no GHCR pull required):
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+#
+# Existing PostgreSQL instance:
+#   Set DATABASE_URL in .env and start only `api` and `web` (plus run `migrate` once).
+
+services:
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-castline}
+      POSTGRES_USER: ${POSTGRES_USER:-castline}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - castline_internal
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-castline} -d ${POSTGRES_DB:-castline}']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  migrate:
+    image: postgres:18-alpine
+    profiles: ['migrate']
+    restart: 'no'
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-castline}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-castline}?sslmode=disable}
+    volumes:
+      - ../../database/migrations:/migrations:ro
+    networks:
+      - castline_internal
+    entrypoint:
+      - /bin/sh
+      - -eu
+      - -c
+      - |
+        psql "$$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now());"
+        for f in /migrations/*.sql; do
+          v="$$(basename "$$f")"
+          applied="$$(psql "$$DATABASE_URL" -Atc "SELECT 1 FROM schema_migrations WHERE version = '$$v' LIMIT 1;")"
+          if [ "$$applied" = "1" ]; then
+            echo "Migration already applied: $$v"
+          else
+            echo "Applying migration: $$v"
+            psql "$$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$$f"
+            psql "$$DATABASE_URL" -v ON_ERROR_STOP=1 -c "INSERT INTO schema_migrations (version) VALUES ('$$v') ON CONFLICT (version) DO NOTHING;"
+          fi
+        done
+        echo "Migrations up to date."
+
+  api:
+    image: ${CASTLINE_API_IMAGE:-ghcr.io/s3nthilg0pal/castline-api:${CASTLINE_TAG:-latest}}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-castline}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-castline}?sslmode=disable}
+      API_HOST: 0.0.0.0
+      API_PORT: 8090
+      DATA_DIR: /data
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-20971520}
+      AUTH_REQUIRED: ${AUTH_REQUIRED:-true}
+      AUTH_USER_HEADER: ${AUTH_USER_HEADER:-Remote-User}
+      AUTH_PROXY_SECRET: ${AUTH_PROXY_SECRET:?Set AUTH_PROXY_SECRET in .env}
+      AI_BASE_URL: ${AI_BASE_URL:-}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-gpt-4.1-mini}
+      AI_TIMEOUT_MS: ${AI_TIMEOUT_MS:-45000}
+      AI_ALLOW_PRIVATE_URLS: ${AI_ALLOW_PRIVATE_URLS:-false}
+    # Allows reaching host-local Ollama/vLLM via http://host.docker.internal:11434/v1
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    volumes:
+      - media_data:/data
+    networks:
+      - castline_internal
+    healthcheck:
+      test: ['CMD-SHELL', 'curl -fsS http://127.0.0.1:8090/api/health || exit 1']
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+  web:
+    image: ${CASTLINE_WEB_IMAGE:-ghcr.io/s3nthilg0pal/castline-web:${CASTLINE_TAG:-latest}}
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - '${BIND_ADDRESS:-127.0.0.1}:${HTTP_PORT:-8080}:80'
+      # Uncomment when using standalone Caddy (CADDYFILE_PATH=../../Caddyfile):
+      # - '${BIND_ADDRESS:-0.0.0.0}:${HTTPS_PORT:-443}:443'
+    environment:
+      CASTLINE_DOMAIN: ${CASTLINE_DOMAIN:-localhost}
+      AUTH_PROXY_URL: ${AUTH_PROXY_URL:-authelia:9091}
+      AUTH_PROXY_SECRET: ${AUTH_PROXY_SECRET}
+    volumes:
+      - ${CADDYFILE_PATH:-./Caddyfile.behind-proxy}:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - castline_internal
+      - default
+
+networks:
+  castline_internal:
+    internal: true
+
+volumes:
+  pgdata:
+  media_data:
+  caddy_data:
+  caddy_config:

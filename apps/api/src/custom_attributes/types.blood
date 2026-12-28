@@ -1,0 +1,56 @@
+namespace castline_api
+
+// DTOs for user-defined custom attribute definitions.
+
+@derive(sql.Row)
+pub struct CustomAttributeRow {
+    pub id: str,
+    pub key: str,
+    pub label: str,
+    pub value_type: str,
+    pub options: str,
+    pub is_required: bool,
+    pub sort_order: i32,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct CustomAttributeDto {
+    pub id: str,
+    pub key: str,
+    pub label: str,
+    pub value_type: str,
+    pub options: Vec<str>,
+    pub is_required: bool,
+    pub sort_order: i32,
+}
+
+@derive(std.Json)
+pub struct CreateCustomAttributeReq {
+    pub key: str,
+    pub label: str,
+    pub value_type: str,
+    pub options: Option<Vec<str>> = .None,
+    pub is_required: Option<bool> = .None,
+    pub sort_order: Option<i32> = .None,
+}
+
+@derive(std.Json)
+pub struct UpdateCustomAttributeReq {
+    pub label: Option<str> = .None,
+    pub options: Option<Vec<str>> = .None,
+    pub is_required: Option<bool> = .None,
+    pub sort_order: Option<i32> = .None,
+}
+
+pub fn custom_attr_row_to_dto(move r: CustomAttributeRow) -> CustomAttributeDto {
+    let opts = std.json.decode<Vec<str>>(r.options) catch { std.json.Bad { .. } => [] }
+    CustomAttributeDto {
+        id: r.id,
+        key: r.key,
+        label: r.label,
+        value_type: r.value_type,
+        options: opts,
+        is_required: r.is_required,
+        sort_order: r.sort_order,
+    }
+}

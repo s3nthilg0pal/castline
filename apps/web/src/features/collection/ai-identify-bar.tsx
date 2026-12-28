@@ -1,0 +1,192 @@
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Plus, Sparkle, X } from '@phosphor-icons/react';
+import { toast } from 'sonner';
+import type { CarIdentifyResponse } from '@castline/api-client';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { api } from '@/lib/api';
+import { aiStatusQueryOptions } from '@/lib/query-options';
+import { normalizeImageForUpload } from '@/lib/image-normalize';
+import { cn } from '@/lib/utils';
+
+export interface UnmatchedAiItem {
+  key: string;
+  kind: string;
+  label: string;
+  onCreate: () => Promise<void>;
+}
+
+export interface AiIdentifyBarProps {
+  files: File[];
+  disabled?: boolean;
+  onApply: (result: CarIdentifyResponse) => void;
+  unmatchedItems?: UnmatchedAiItem[];
+  lastResult?: CarIdentifyResponse | null;
+  onDismissResult?: () => void;
+}
+
+function confidenceBadgeClass(confidence?: string | null): string {
+  if (confidence === 'high') {
+    return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
+  }
+  if (confidence === 'low') {
+    return 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30';
+  }
+  return 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30';
+}
+
+export function AiIdentifyBar({
+  files,
+  disabled,
+  onApply,
+  unmatchedItems = [],
+  lastResult,
+  onDismissResult,
+}: AiIdentifyBarProps) {
+  const aiStatus = useQuery(aiStatusQueryOptions());
+  const [identifying, setIdentifying] = useState(false);
+  const [creatingKey, setCreatingKey] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  if (files.length === 0) return null;
+
+  const isEnabled = aiStatus.data?.enabled === true;
+
+  const handleIdentify = async () => {
+    const firstFile = files[0];
+    if (!firstFile) return;
+    setIdentifying(true);
+    setError(null);
+    try {
+      const normalized = await normalizeImageForUpload(firstFile);
+      const result = await api.cars.identify(normalized, firstFile.name);
+      onApply(result);
+      toast.success('AI suggestions filled — review before saving');
+    } catch (err) {
+      const msg = (err as Error).message || 'AI identification failed.';
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setIdentifying(false);
+    }
+  };
+
+  const handleCreate = async (item: UnmatchedAiItem) => {
+    setCreatingKey(item.key);
+    try {
+      await item.onCreate();
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setCreatingKey(null);
+    }
+  };
+
+  return (
+    <div className="space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+          <Sparkle
+            size={15}
+            weight={isEnabled ? 'fill' : 'duotone'}
+            className={cn('shrink-0', isEnabled ? 'text-foreground' : 'text-muted-foreground/70')}
+          />
+          <span className="truncate">
+            {identifying
+              ? 'Identifying model & reading packaging…'
+              : isEnabled
+                ? `Extract car details from ${files[0]?.name ?? 'photo'}${aiStatus.data?.model ? ` (${aiStatus.data.model})` : ''}`
+                : 'AI identification not configured (set AI_BASE_URL on server)'}
+          </span>
+        </div>
+
+        <Button
+          type="button"
+          size="sm"
+          variant={isEnabled ? 'default' : 'outline'}
+          disabled={disabled || identifying || !isEnabled}
+          onClick={() => void handleIdentify()}
+          title={
+            isEnabled
+              ? 'Analyze the first uploaded photo with AI and prefill the form'
+              : 'Configure AI_BASE_URL on the backend to enable AI photo identification'
+          }
+        >
+          <Sparkle size={14} weight={identifying ? 'regular' : 'fill'} />
+          {identifying ? 'Identifying…' : 'Identify with AI'}
+        </Button>
+      </div>
+
+      {error && <p className="text-xs text-destructive">{error}</p>}
+
+      {lastResult && (
+        <div className="space-y-2 rounded-lg border border-border bg-card p-3 text-xs">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-semibold text-foreground">Prefilled from photo</span>
+              {lastResult.confidence && (
+                <Badge
+                  variant="outline"
+                  className={cn(
+                    'capitalize text-[10px]',
+                    confidenceBadgeClass(lastResult.confidence),
+                  )}
+                >
+                  {lastResult.confidence} confidence
+                </Badge>
+              )}
+              <span className="text-muted-foreground">— review before saving</span>
+            </div>
+            {onDismissResult && (
+              <button
+                type="button"
+                aria-label="Dismiss AI summary"
+                onClick={onDismissResult}
+                className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+
+          <p className="text-muted-foreground">
+            {[
+              lastResult.vehicle_manufacturer,
+              lastResult.vehicle_model,
+              lastResult.diecast_manufacturer,
+              lastResult.scale,
+              lastResult.colour,
+            ]
+              .filter(Boolean)
+              .join(' · ') || 'No clear details detected — fill fields manually.'}
+          </p>
+
+          {unmatchedItems.length > 0 && (
+            <div className="space-y-1.5 border-t border-border/60 pt-2">
+              <p className="text-[11px] font-medium text-muted-foreground">
+                Not in your reference lists yet — add in one click:
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {unmatchedItems.map((item) => (
+                  <Button
+                    key={item.key}
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 text-[11px]"
+                    disabled={creatingKey === item.key}
+                    onClick={() => void handleCreate(item)}
+                  >
+                    <Plus size={12} weight="bold" />
+                    Add {item.kind}: {item.label}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

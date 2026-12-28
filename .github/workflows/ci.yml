@@ -1,0 +1,139 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  frontend:
+    name: Frontend (Vite+, TypeScript, Vitest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.15.0
+          cache: pnpm
+      - name: Install Vite+ 1.12.0
+        run: |
+          curl -fsSL https://vite.plus | VP_VERSION=1.12.0 VP_NODE_MANAGER=no sh
+          echo "$HOME/.local/share/vite-plus/bin" >> "$GITHUB_PATH"
+      - run: pnpm install --frozen-lockfile
+      - run: vp check
+      - run: vp run -r typecheck
+      - run: vp test
+      - run: vp run --filter @castline/web build
+      - name: Enforce zero Lucide imports
+        run: '! grep -rn "lucide" apps/web/src packages/'
+
+  backend:
+    name: Blood API & PostgreSQL Integration
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: castline
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: castline_test
+        ports:
+          - 54329:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.25
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.25
+          rm -f /tmp/blood-install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install clang & postgres client
+        run: sudo apt-get update && sudo apt-get install -y clang postgresql-client
+      - name: Check, lint, test, and build Blood API
+        working-directory: apps/api
+        run: |
+          blood check
+          blood lint
+          blood test
+          blood build -o castline-api
+      - name: Run PostgreSQL integration tests
+        env:
+          TEST_DATABASE_URL: postgres://castline@127.0.0.1:54329/castline_test?sslmode=disable
+        run: ./apps/api/integration-test.sh
+
+  e2e:
+    name: Playwright E2E
+    runs-on: ubuntu-latest
+    needs: [frontend, backend]
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: castline
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: castline_test
+        ports:
+          - 54329:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.15.0
+          cache: pnpm
+      - name: Install Vite+ 1.12.0 & Blood 0.0.25
+        run: |
+          curl -fsSL https://vite.plus | VP_VERSION=1.12.0 VP_NODE_MANAGER=no sh
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.25
+          rm -f /tmp/blood-install.sh
+          echo "$HOME/.local/share/vite-plus/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: sudo apt-get update && sudo apt-get install -y clang postgresql-client
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Build API binary
+        working-directory: apps/api
+        run: blood build -o castline-api
+      - name: Migrate, seed, start stack, and run Playwright
+        env:
+          DATABASE_URL: postgres://castline@127.0.0.1:54329/castline_test?sslmode=disable
+          API_PORT: '18090'
+          AUTH_USER_HEADER: Remote-User
+          AUTH_REQUIRED: 'true'
+        run: |
+          ./scripts/db-migrate.sh
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f database/seeds/0001_dev_seed.sql
+          DATA_DIR="$(mktemp -d)" ./apps/api/castline-api &
+          API_PID=$!
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:18090/api/health && break; sleep 0.2; done
+          CASTLINE_API_URL=http://127.0.0.1:18090 vp run --filter @castline/web dev &
+          WEB_PID=$!
+          for i in $(seq 1 40); do curl -sf http://127.0.0.1:5173/ && break; sleep 0.25; done
+          E2E_BASE_URL=http://127.0.0.1:5173 pnpm exec playwright test
+          kill "$WEB_PID" "$API_PID" || true
+
+  docker:
+    name: Docker Multi-Stage Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build API and web images
+        run: |
+          docker build --target api -t castline-api:ci .
+          docker build --target web -t castline-web:ci .

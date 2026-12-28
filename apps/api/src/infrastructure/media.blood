@@ -1,0 +1,185 @@
+namespace castline_api
+
+// Media validation, Lanczos thumbnail generation, and safe atomic filesystem storage.
+// Directory layout: <data_dir>/{cars,locations}/{originals,thumbnails}/<key>
+
+pub const MAX_IMAGE_PIXELS: u64 = 32_000_000
+pub const THUMB_MAX_EDGE: u32 = 640
+pub const THUMB_JPEG_QUALITY: u32 = 84
+
+pub struct ValidatedImage {
+    pub mime_type: str,
+    pub ext: str,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub enum MediaError {
+    EmptyFile,
+    TooLarge,
+    UnsupportedFormat,
+    InvalidImage,
+    InvalidKey,
+    Io(str),
+}
+
+impl std.Show for MediaError {
+    fn show(e: MediaError, mut s: str) {
+        match e {
+            .EmptyFile => s.push("empty image file"),
+            .TooLarge => s.push("image exceeds maximum allowed size"),
+            .UnsupportedFormat => s.push("unsupported image format (allowed: PNG, JPEG, WebP)"),
+            .InvalidImage => s.push("invalid or corrupt image data"),
+            .InvalidKey => s.push("invalid storage key"),
+            .Io(msg) => s.push("storage I/O error: $msg"),
+        }
+    }
+}
+
+pub fn is_safe_storage_key(key: str) -> bool {
+    if key.is_empty() || key.len() > 80 {
+        return false
+    }
+    if key.contains("/") || key.contains("\\") || key.contains("..") {
+        return false
+    }
+    for i in 0..key.len() {
+        let b = key.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+pub fn is_safe_bucket(bucket: str) -> bool {
+    bucket == "cars" || bucket == "locations"
+}
+
+pub fn validate_and_inspect(bytes: [u8], max_bytes: u64) -> ValidatedImage fails { MediaError } {
+    if bytes.is_empty() {
+        fail .EmptyFile
+    }
+    if bytes.len() > max_bytes {
+        fail .TooLarge
+    }
+    let caps = image.Caps { max_pixels: MAX_IMAGE_PIXELS, max_chunks: 4096 }
+    let hdr = image.inspect(bytes, caps) catch { err => {
+        let _ = err
+        fail .InvalidImage
+    } }
+    if hdr.w == 0 || hdr.h == 0 {
+        fail .InvalidImage
+    }
+    let (mime, ext) = match hdr.format {
+        .Png => ("image/png", "png"),
+        .Jpeg => ("image/jpeg", "jpg"),
+        .Webp => ("image/webp", "webp"),
+        _ => fail .UnsupportedFormat,
+    }
+    ValidatedImage { mime_type: mime, ext: ext, width: hdr.w, height: hdr.h }
+}
+
+pub fn thumb_dimensions(w: u32, h: u32, max_edge: u32) -> (u32, u32) {
+    if w == 0 || h == 0 {
+        return (1u32, 1u32)
+    }
+    let max_side = if w >= h { w } else { h }
+    if max_side <= max_edge {
+        return (w, h)
+    }
+    if w >= h {
+        let nh = ((h.to_u64() * max_edge.to_u64()) / w.to_u64()).to_u32()
+        let ch = if nh == 0 { 1u32 } else { nh }
+        (max_edge, ch)
+    } else {
+        let nw = ((w.to_u64() * max_edge.to_u64()) / h.to_u64()).to_u32()
+        let cw = if nw == 0 { 1u32 } else { nw }
+        (cw, max_edge)
+    }
+}
+
+pub fn generate_thumbnail_jpeg(bytes: [u8], max_edge: u32) -> Vec<u8> fails { MediaError } {
+    let caps = image.Caps { max_pixels: MAX_IMAGE_PIXELS, max_chunks: 4096 }
+    let src = image.decode(bytes, caps) catch { err => {
+        let _ = err
+        fail .InvalidImage
+    } }
+    let (tw, th) = thumb_dimensions(src.w, src.h, max_edge)
+    let resized = if tw == src.w && th == src.h {
+        src
+    } else {
+        image.resample(src, tw, th, .Lanczos) catch { err => {
+            let _ = err
+            fail .InvalidImage
+        } }
+    }
+    let flat = image.flatten_rgba(resized, 0x18181bu32) catch { err => {
+        let _ = err
+        fail .InvalidImage
+    } }
+    image.jpeg_encode_420(flat, THUMB_JPEG_QUALITY) catch { err => {
+        let _ = err
+        fail .InvalidImage
+    } }
+}
+
+pub fn ensure_media_dirs(data_dir: str) needs { std.sys.Fs } fails { MediaError } {
+    let dirs: Vec<str> = [
+        std.path.join(std.path.join(data_dir, "cars"), "originals"),
+        std.path.join(std.path.join(data_dir, "cars"), "thumbnails"),
+        std.path.join(std.path.join(data_dir, "locations"), "originals"),
+        std.path.join(std.path.join(data_dir, "locations"), "thumbnails"),
+    ]
+    for i in 0..dirs.len() {
+        let .Some(d) = dirs.get_view(i) else { continue }
+        std.sys.Fs.make_dir_all(d) catch { err => fail .Io(std.text.show(err)) }
+    }
+}
+
+pub fn save_media_pair(data_dir: str, bucket: str, storage_key: str, thumb_key: str, original: [u8], thumb: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { MediaError } {
+    if !is_safe_bucket(bucket) || !is_safe_storage_key(storage_key) || !is_safe_storage_key(thumb_key) {
+        fail .InvalidKey
+    }
+    let bucket_dir = std.path.join(data_dir, bucket)
+    let orig_dir = std.path.join(bucket_dir, "originals")
+    let thumb_dir = std.path.join(bucket_dir, "thumbnails")
+    std.sys.Fs.make_dir_all(orig_dir) catch { err => fail .Io(std.text.show(err)) }
+    std.sys.Fs.make_dir_all(thumb_dir) catch { err => fail .Io(std.text.show(err)) }
+
+    let orig_path = std.path.join(orig_dir, storage_key)
+    let thumb_path = std.path.join(thumb_dir, thumb_key)
+    std.sys.Fs.write_atomic(orig_path, original) catch { err => fail .Io(std.text.show(err)) }
+    std.sys.Fs.write_atomic(thumb_path, thumb) catch { err => {
+        std.sys.Fs.remove(orig_path) catch { rm_err => std.sys.Stdio.eprintln("cleanup failed for $orig_path: ${std.text.show(rm_err)}") }
+        fail .Io(std.text.show(err))
+    } }
+}
+
+pub fn remove_media_file(data_dir: str, bucket: str, subdir: str, key: str) needs { std.sys.Fs, std.sys.Stdio } {
+    if !is_safe_bucket(bucket) || !is_safe_storage_key(key) { return }
+    let p = std.path.join(std.path.join(std.path.join(data_dir, bucket), subdir), key)
+    std.sys.Fs.remove(p) catch { err => std.sys.Stdio.eprintln("remove failed for $p: ${std.text.show(err)}") }
+}
+
+pub fn read_media_file(data_dir: str, bucket: str, subdir: str, key: str, max_bytes: u64) -> Vec<u8> needs { std.sys.Fs } fails { MediaError } {
+    if !is_safe_bucket(bucket) || !is_safe_storage_key(key) {
+        fail .InvalidKey
+    }
+    let p = std.path.join(std.path.join(std.path.join(data_dir, bucket), subdir), key)
+    let buf = std.sys.Fs.read_regular_bounded_nofollow(p, max_bytes) catch { err => fail .Io(std.text.show(err)) }
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+pub fn save_car_media_pair(data_dir: str, storage_key: str, thumb_key: str, original: [u8], thumb: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { MediaError } {
+    save_media_pair(data_dir, "cars", storage_key, thumb_key, original, thumb)?
+}
+
+pub fn remove_car_media_file(data_dir: str, subdir: str, key: str) needs { std.sys.Fs, std.sys.Stdio } {
+    remove_media_file(data_dir, "cars", subdir, key)
+}
+
+pub fn read_car_media_file(data_dir: str, subdir: str, key: str, max_bytes: u64) -> Vec<u8> needs { std.sys.Fs } fails { MediaError } {
+    read_media_file(data_dir, "cars", subdir, key, max_bytes)?
+}
