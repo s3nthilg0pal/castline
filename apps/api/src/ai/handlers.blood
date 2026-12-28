@@ -97,6 +97,27 @@ fn clean_confidence(val: Option<str>) -> Option<str> {
     }
 }
 
+pub fn extract_provider_error_detail(body_text: str) -> Option<str> {
+    let env = std.json.decode<OpenAiErrorEnvelope>(body_text) catch {
+        std.json.Bad { .. } => return .None,
+    }
+    let .Some(err_body) = env.error else { return .None }
+    let .Some(msg_raw) = err_body.message else { return .None }
+    let msg = msg_raw.trim()
+    if msg.is_empty() {
+        return .None
+    }
+    // Truncate cleanly on a UTF-8 safe ASCII boundary (up to 280 bytes).
+    if msg.len() <= 280 {
+        return .Some(msg)
+    }
+    let cut: u64 = 280
+    while cut > 0 && (msg.byte(cut) & 0xC0u8) == 0x80u8 {
+        cut -= 1
+    }
+    if cut == 0 { .None } else { .Some(msg[0..cut].clone()) }
+}
+
 pub fn handle_ai_status(cfg: AppConfig) -> http.Response {
     let enabled = !cfg.ai_base_url.is_empty()
     let model_opt: Option<str> = if enabled { .Some(cfg.ai_model.clone()) } else { .None }
@@ -161,7 +182,23 @@ pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> ht
         err => return json_error(502, "ai_provider_error", "AI vision provider request failed: ${err.describe()}", req_id),
     }
     if resp.status < 200u16 || resp.status >= 300u16 {
-        return json_error(502, "ai_provider_error", "AI vision provider returned HTTP ${resp.status}", req_id)
+        let detail: Option<str> = try {
+            extract_provider_error_detail(resp.text()?)
+        } catch {
+            err => .Some("unreadable error body: ${err.describe()}"),
+        }
+        if resp.status == 429u16 {
+            let msg = match detail {
+                .Some(d) => "AI vision provider rate-limited or out of quota (HTTP 429): $d",
+                .None => "AI vision provider rate-limited or out of quota (HTTP 429)",
+            }
+            return json_error(429, "ai_rate_limited", msg, req_id)
+        }
+        let msg = match detail {
+            .Some(d) => "AI vision provider returned HTTP ${resp.status}: $d",
+            .None => "AI vision provider returned HTTP ${resp.status}",
+        }
+        return json_error(502, "ai_provider_error", msg, req_id)
     }
 
     let chat_resp = resp.json<OpenAiChatResponse>() catch {

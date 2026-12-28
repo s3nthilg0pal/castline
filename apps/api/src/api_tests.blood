@@ -263,6 +263,10 @@ test "AI vision helpers strip fences, build valid JSON, and handle status endpoi
     assert payload.contains("\"data:image/jpeg;base64,AAAA\"")
     assert payload.contains("\"response_format\"")
 
+    let quota_json = r#"{"error":{"message":"You exceeded your current quota","code":"insufficient_quota"}}"#
+    assert extract_provider_error_detail(quota_json) == .Some("You exceeded your current quota")
+    assert extract_provider_error_detail("plain text error").is_none()
+
     let disabled_cfg = AppConfig {
         host_addr: http.LOOPBACK,
         port: 0u16,

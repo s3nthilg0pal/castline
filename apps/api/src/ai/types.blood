@@ -24,6 +24,17 @@ pub struct OpenAiChatResponse {
 }
 
 @derive(std.Json)
+pub struct OpenAiErrorBody {
+    pub message: Option<str> = .None,
+    pub code: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct OpenAiErrorEnvelope {
+    pub error: Option<OpenAiErrorBody> = .None,
+}
+
+@derive(std.Json)
 pub struct AiRawCarExtract {
     pub vehicle_manufacturer: Option<str> = .None,
     pub vehicle_model: Option<str> = .None,
