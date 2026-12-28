@@ -42,6 +42,8 @@ export type UpdateLocationRequest = components['schemas']['UpdateLocationRequest
 export type QrPayload = components['schemas']['QrPayload'];
 export type AiStatusResponse = components['schemas']['AiStatusResponse'];
 export type CarIdentifyResponse = components['schemas']['CarIdentifyResponse'];
+export type WikiSearchItem = components['schemas']['WikiSearchItem'];
+export type WikiSearchResponse = components['schemas']['WikiSearchResponse'];
 export type ListLocationCarsParams = NonNullable<
   operations['listLocationCars']['parameters']['query']
 >;
@@ -225,6 +227,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
 
     ai: {
       status: () => request<AiStatusResponse>('/api/ai/status'),
+    },
+
+    wiki: {
+      searchHotWheels: (q: string) =>
+        request<WikiSearchResponse>(`/api/wiki/hotwheels?q=${encodeURIComponent(q)}`),
     },
 
     locations: {

@@ -1237,6 +1237,32 @@ components:
           nullable: true
         model_used:
           type: string
+        wiki_url:
+          type: string
+          nullable: true
+        wiki_title:
+          type: string
+          nullable: true
+
+    WikiSearchItem:
+      type: object
+      required: [title, url]
+      properties:
+        title:
+          type: string
+        url:
+          type: string
+
+    WikiSearchResponse:
+      type: object
+      required: [query, results]
+      properties:
+        query:
+          type: string
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/WikiSearchItem'
 
     SettingsResponse:
       type: object
@@ -2820,6 +2846,29 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: AI vision not configured on server
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/wiki/hotwheels:
+    get:
+      operationId: searchHotWheelsWiki
+      parameters:
+        - in: query
+          name: q
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Matching Hot Wheels Fandom Wiki pages
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WikiSearchResponse'
+        '422':
+          description: Missing search query
           content:
             application/json:
               schema:

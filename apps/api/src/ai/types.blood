@@ -87,4 +87,33 @@ pub struct CarIdentifyResponseDto {
     pub matched_edition_id: Option<str>,
     pub matched_category_id: Option<str>,
     pub model_used: str,
+    pub wiki_url: Option<str>,
+    pub wiki_title: Option<str>,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct WikiSearchItemDto {
+    pub title: str,
+    pub url: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct WikiSearchResponseDto {
+    pub query: str,
+    pub results: Vec<WikiSearchItemDto>,
+}
+
+@derive(std.Json)
+pub struct FandomSearchHit {
+    pub title: str = "",
+}
+
+@derive(std.Json)
+pub struct FandomQueryBlock {
+    pub search: Vec<FandomSearchHit> = [],
+}
+
+@derive(std.Json)
+pub struct FandomSearchEnvelope {
+    pub query: Option<FandomQueryBlock> = .None,
 }

@@ -255,6 +255,141 @@ pub fn extract_provider_error_detail(body_text: str) -> Option<str> {
     if cut == 0 { .None } else { .Some(msg[0..cut].clone()) }
 }
 
+fn hex_digit_upper(n: u8) -> u8 {
+    if n < 10u8 { '0' + n } else { 'A' + (n - 10u8) }
+}
+
+pub fn percent_encode_query(s: str) -> str {
+    let bytes = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.with_capacity(bytes.len() * 3)
+    for i in 0..bytes.len() {
+        let b = bytes.view_of()[i]
+        let unreserved = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~'
+        if unreserved {
+            out.push_byte(b)
+        } else if b == ' ' {
+            out.push_byte('+')
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex_digit_upper((b >> 4) & 0x0Fu8))
+            out.push_byte(hex_digit_upper(b & 0x0Fu8))
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn hotwheels_wiki_url_for_title(title: str) -> str {
+    let bytes = std.bytes.of_str(title.trim())
+    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2 + 48)
+    let prefix = std.bytes.of_str("https://hotwheels.fandom.com/wiki/")
+    for i in 0..prefix.len() {
+        out.push_byte(prefix.view_of()[i])
+    }
+    for i in 0..bytes.len() {
+        let b = bytes.view_of()[i]
+        if b == ' ' {
+            out.push_byte('_')
+        } else if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~' || b == '(' || b == ')' || b == ':' || b == ',' || b == '/' || b == '\'' || b == '!' {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex_digit_upper((b >> 4) & 0x0Fu8))
+            out.push_byte(hex_digit_upper(b & 0x0Fu8))
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => "https://hotwheels.fandom.com/wiki/Hot_Wheels" }
+}
+
+pub fn build_hotwheels_search_query(vehicle_mfr: Option<str>, vehicle_model: Option<str>) -> Option<str> {
+    let mfr = match vehicle_mfr {
+        .Some(s) => s.trim(),
+        .None => "",
+    }
+    let model = match vehicle_model {
+        .Some(s) => s.trim(),
+        .None => "",
+    }
+    if model.is_empty() && mfr.is_empty() {
+        return .None
+    }
+    if model.is_empty() {
+        return .Some(mfr.clone())
+    }
+    if mfr.is_empty() {
+        return .Some(model.clone())
+    }
+    if model.len() >= mfr.len() && model[0..mfr.len()].eq_ignore_ascii_case(mfr) {
+        return .Some(model.clone())
+    }
+    .Some("$mfr $model")
+}
+
+pub fn search_hotwheels_wiki(query: str, limit: u32) -> Vec<WikiSearchItemDto> needs { http.Client } {
+    let trimmed = query.trim()
+    if trimmed.is_empty() {
+        return []
+    }
+    let lim: u32 = if limit < 1u32 {
+        1u32
+    } else if limit > 5u32 {
+        5u32
+    } else {
+        limit
+    }
+    let enc = percent_encode_query(trimmed)
+    let url = "https://hotwheels.fandom.com/api.php?action=query&list=search&srnamespace=0&srlimit=${lim}&format=json&srsearch=${enc}"
+    let req = http.ClientRequest.get(url)
+        .with_timeout(http.ClientTimeout {
+            connect_ms: 3_000u64,
+            headers_ms: 5_000u64,
+            total_ms: 5_000u64,
+            idle_ms: 5_000u64,
+        })
+        .with_max_response_bytes(262_144u64)
+
+    let resp = http.Client.execute(req) catch {
+        err => {
+            let _ = err
+            return []
+        },
+    }
+    if resp.status < 200u16 || resp.status >= 300u16 {
+        return []
+    }
+    let env = resp.json<FandomSearchEnvelope>() catch {
+        err => {
+            let _ = err
+            return []
+        },
+    }
+    let .Some(qblock) = env.query else { return [] }
+    let items: Vec<WikiSearchItemDto> = []
+    for i in 0..qblock.search.len() {
+        let .Some(hit) = qblock.search.get_view(i) else { continue }
+        let title = hit.title.trim()
+        if title.is_empty() {
+            continue
+        }
+        items.push(WikiSearchItemDto {
+            title: title.clone(),
+            url: hotwheels_wiki_url_for_title(title),
+        })
+    }
+    items
+}
+
+pub fn handle_hotwheels_wiki_search(req: http.Request, req_id: str) -> http.Response needs { http.Client } {
+    let qs = decode_query_string(req, req_id) catch {
+        resp => return resp,
+    }
+    let q_opt = query_param(qs, "q")
+    let .Some(q) = q_opt else {
+        return json_error(422, "validation_error", "q query parameter is required", req_id)
+    }
+    let items = search_hotwheels_wiki(q, 5u32)
+    http.Response.json(200, WikiSearchResponseDto { query: q, results: items })
+}
+
 pub fn handle_ai_status(cfg: AppConfig) -> http.Response {
     let enabled = !cfg.ai_base_url.is_empty()
     let model_opt: Option<str> = if enabled { .Some(cfg.ai_model.clone()) } else { .None }
@@ -419,9 +554,26 @@ pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> ht
         .None => .None,
     }
 
+    let model_clean = clean_opt_text(extract.vehicle_model)
+    let is_hot_wheels = match dm_name {
+        .Some(dm) => dm.eq_ignore_ascii_case("Hot Wheels"),
+        .None => false,
+    }
+    let wiki_url_opt: Option<str> = .None
+    let wiki_title_opt: Option<str> = .None
+    if is_hot_wheels {
+        if build_hotwheels_search_query(vm_name, model_clean) is .Some(wq) {
+            let hits = search_hotwheels_wiki(wq, 1u32)
+            if hits.get_view(0) is .Some(first_hit) {
+                wiki_url_opt = .Some(first_hit.url.clone())
+                wiki_title_opt = .Some(first_hit.title.clone())
+            }
+        }
+    }
+
     http.Response.json(200, CarIdentifyResponseDto {
         vehicle_manufacturer: vm_name,
-        vehicle_model: clean_opt_text(extract.vehicle_model),
+        vehicle_model: model_clean,
         vehicle_generation: clean_opt_text(extract.vehicle_generation),
         vehicle_year: clean_opt_year(extract.vehicle_year, 1880, 2100),
         category: category_name,
@@ -447,5 +599,7 @@ pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> ht
         matched_edition_id: matched_edition_id,
         matched_category_id: matched_category_id,
         model_used: cfg.ai_model.clone(),
+        wiki_url: wiki_url_opt,
+        wiki_title: wiki_title_opt,
     })
 }

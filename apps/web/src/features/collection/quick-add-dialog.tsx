@@ -46,6 +46,7 @@ export function QuickAddDialog({ open, onOpenChange, defaultLocationId }: QuickA
   const [isFavourite, setIsFavourite] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
   const [progress, setProgress] = useState<Record<string, number>>({});
+  const [referenceLinks, setReferenceLinks] = useState<string[]>([]);
   const [aiResult, setAiResult] = useState<CarIdentifyResponse | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -79,6 +80,7 @@ export function QuickAddDialog({ open, onOpenChange, defaultLocationId }: QuickA
     setIsFavourite(false);
     setFiles([]);
     setProgress({});
+    setReferenceLinks([]);
     setAiResult(null);
     setError(null);
     if (!keepDefaults) {
@@ -118,6 +120,7 @@ export function QuickAddDialog({ open, onOpenChange, defaultLocationId }: QuickA
         colour: colour.trim() || null,
         quantity: qtyNum,
         is_favourite: isFavourite,
+        reference_links: referenceLinks.length > 0 ? JSON.stringify(referenceLinks) : undefined,
       });
 
       saveRecentQuickAdd({
@@ -177,6 +180,10 @@ export function QuickAddDialog({ open, onOpenChange, defaultLocationId }: QuickA
     if (result.matched_series_id) setSeriesId(result.matched_series_id);
     if (result.matched_edition_id) setEditionId(result.matched_edition_id);
     if (result.colour) setColour(result.colour);
+    if (result.wiki_url) {
+      const wikiUrl = result.wiki_url;
+      setReferenceLinks((prev) => (prev.includes(wikiUrl) ? prev : [...prev, wikiUrl]));
+    }
   };
 
   const unmatchedAiItems: UnmatchedAiItem[] = [];

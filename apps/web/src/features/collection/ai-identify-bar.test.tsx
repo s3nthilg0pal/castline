@@ -50,6 +50,8 @@ describe('AiIdentifyBar', () => {
       colour: 'Guards Red',
       confidence: 'high',
       model_used: 'mock-vision-1',
+      wiki_url: null,
+      wiki_title: null,
     };
 
     statusMock.mockResolvedValueOnce({ enabled: true, model: 'mock-vision-1' });

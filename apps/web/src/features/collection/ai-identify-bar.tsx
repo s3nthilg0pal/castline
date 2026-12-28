@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Plus, Sparkle, X } from '@phosphor-icons/react';
+import { ArrowSquareOut, Plus, Sparkle, X } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import type { CarIdentifyResponse } from '@castline/api-client';
 import { Badge } from '@/components/ui/badge';
@@ -161,6 +161,21 @@ export function AiIdentifyBar({
               .filter(Boolean)
               .join(' · ') || 'No clear details detected — fill fields manually.'}
           </p>
+
+          {lastResult.wiki_url && (
+            <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2">
+              <a
+                href={lastResult.wiki_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-medium text-primary underline underline-offset-4 hover:text-primary/80"
+              >
+                <ArrowSquareOut size={13} className="shrink-0" />
+                Hot Wheels Wiki: {lastResult.wiki_title ?? 'View page'}
+              </a>
+              <span className="text-[11px] text-muted-foreground">· added to references</span>
+            </div>
+          )}
 
           {unmatchedItems.length > 0 && (
             <div className="space-y-1.5 border-t border-border/60 pt-2">

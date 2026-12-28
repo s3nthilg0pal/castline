@@ -2,9 +2,15 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useForm } from '@tanstack/react-form';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, WarningCircle } from '@phosphor-icons/react';
+import {
+  ArrowLeft,
+  ArrowSquareOut,
+  MagnifyingGlass,
+  Plus,
+  WarningCircle,
+} from '@phosphor-icons/react';
 import { toast } from 'sonner';
-import type { CarDetail, CarIdentifyResponse } from '@castline/api-client';
+import type { CarDetail, CarIdentifyResponse, WikiSearchItem } from '@castline/api-client';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -98,6 +104,8 @@ export function CarFormPage({ existing }: { existing?: CarDetail }) {
   const [files, setFiles] = useState<File[]>([]);
   const [progress, setProgress] = useState<Record<string, number>>({});
   const [aiResult, setAiResult] = useState<CarIdentifyResponse | null>(null);
+  const [wikiResults, setWikiResults] = useState<WikiSearchItem[]>([]);
+  const [wikiSearching, setWikiSearching] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
   const [saveAnother, setSaveAnother] = useState(false);
 
@@ -215,6 +223,39 @@ export function CarFormPage({ existing }: { existing?: CarDetail }) {
     if (result.material) form.setFieldValue('material', result.material);
     if (result.packaging_type) form.setFieldValue('packaging_type', result.packaging_type);
     if (result.notes) form.setFieldValue('notes', result.notes);
+    if (result.wiki_url) {
+      const current = (form.state.values.reference_links_text ?? '')
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!current.includes(result.wiki_url)) {
+        form.setFieldValue('reference_links_text', [...current, result.wiki_url].join('\n'));
+      }
+    }
+  };
+
+  const handleFindWiki = async () => {
+    const model = form.state.values.vehicle_model.trim();
+    if (!model) return;
+    const makeName =
+      ref.vehicleManufacturers.find((m) => m.id === form.state.values.vehicle_manufacturer_id)
+        ?.name ?? '';
+    const q =
+      makeName && !model.toLowerCase().startsWith(makeName.toLowerCase())
+        ? `${makeName} ${model}`
+        : model;
+    setWikiSearching(true);
+    try {
+      const res = await api.wiki.searchHotWheels(q);
+      setWikiResults(res.results);
+      if (res.results.length === 0) {
+        toast.info('No matching Hot Wheels Wiki pages found');
+      }
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setWikiSearching(false);
+    }
   };
 
   const vals = form.state.values;
@@ -921,17 +962,61 @@ export function CarFormPage({ existing }: { existing?: CarDetail }) {
             </form.Field>
 
             <form.Field name="reference_links_text">
-              {(field) => (
-                <div className="space-y-1.5">
-                  <Label htmlFor="f-links">External Reference Links (one per line)</Label>
-                  <Textarea
-                    id="f-links"
-                    value={field.state.value ?? ''}
-                    onChange={(e) => field.handleChange(e.target.value)}
-                    placeholder="https://…"
-                  />
-                </div>
-              )}
+              {(field) => {
+                const currentLines = (field.state.value ?? '')
+                  .split('\n')
+                  .map((s) => s.trim())
+                  .filter(Boolean);
+                return (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Label htmlFor="f-links">External Reference Links (one per line)</Label>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-xs"
+                        disabled={wikiSearching || !form.state.values.vehicle_model.trim()}
+                        onClick={() => void handleFindWiki()}
+                      >
+                        <MagnifyingGlass size={13} />
+                        {wikiSearching ? 'Searching Wiki…' : 'Find on Hot Wheels Wiki'}
+                      </Button>
+                    </div>
+                    <Textarea
+                      id="f-links"
+                      value={field.state.value ?? ''}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      placeholder="https://…"
+                    />
+                    {wikiResults.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {wikiResults.map((item) => {
+                          const added = currentLines.includes(item.url);
+                          return (
+                            <Button
+                              key={item.url}
+                              type="button"
+                              variant={added ? 'secondary' : 'outline'}
+                              size="sm"
+                              className="h-7 text-[11px]"
+                              disabled={added}
+                              onClick={() => {
+                                field.handleChange([...currentLines, item.url].join('\n'));
+                                toast.success(`Added ${item.title}`);
+                              }}
+                            >
+                              <Plus size={12} weight="bold" />
+                              {added ? `Linked: ${item.title}` : item.title}
+                              <ArrowSquareOut size={11} className="ml-0.5 opacity-60" />
+                            </Button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              }}
             </form.Field>
           </CardContent>
         </Card>

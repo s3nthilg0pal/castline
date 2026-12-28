@@ -353,3 +353,55 @@ test "AI vision helpers strip fences, build valid JSON, and handle status endpoi
         assert dto.model == .Some("gpt-4.1-mini")
     }
 }
+
+test "Hot Wheels wiki helpers encode URLs, deduplicate queries, and serve search endpoint" {
+    assert hotwheels_wiki_url_for_title("Porsche 911 GT3 RS (2016)") == "https://hotwheels.fandom.com/wiki/Porsche_911_GT3_RS_(2016)"
+    assert build_hotwheels_search_query(.Some("Porsche"), .Some("911 GT3 RS")) == .Some("Porsche 911 GT3 RS")
+    assert build_hotwheels_search_query(.Some("Porsche"), .Some("Porsche 911")) == .Some("Porsche 911")
+    assert build_hotwheels_search_query(.None, .Some("Twin Mill")) == .Some("Twin Mill")
+    assert build_hotwheels_search_query(.None, .None).is_none()
+
+    let cfg = AppConfig {
+        host_addr: http.LOOPBACK,
+        port: 0u16,
+        database_url: "",
+        data_dir: "/data",
+        max_upload_bytes: 1_048_576u64,
+        auth_user_header: "Remote-User",
+        auth_proxy_secret: "tok",
+        require_auth: true,
+        ai_base_url: "",
+        ai_api_key: "",
+        ai_model: "gemma3:4b",
+        ai_timeout_ms: 45_000u64,
+        ai_allow_private_urls: false,
+    }
+    let mock_body = r#"{"query":{"search":[{"title":"Porsche 911 GT3 RS (2016)"},{"title":"2022 Porsche 911 GT3 RS"}]}}"#
+    let stub = http.ClientStubConfig.empty().with_route(http.StubRoute.text(
+        .Get,
+        .Url { url: "https://hotwheels.fandom.com/api.php?action=query&list=search&srnamespace=0&srlimit=5&format=json&srsearch=Porsche+911" },
+        200u16,
+        mock_body,
+    ))
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        sql.Recorder(.Postgres),
+        http.Client.Stub(stub),
+        CastlineApp(cfg),
+    } {
+        let st = http.call(.Get, "/api/wiki/hotwheels?q=Porsche+911", "Remote-User: senthil\r\nX-Proxy-Secret: tok\r\n")
+        assert st.status == 200
+        let raw = match st.body {
+            .Text(s) => s,
+            .Bytes(b) => std.text.from_utf8_slice(b.view_of())?,
+            _ => "",
+        }
+        let resp = std.json.decode<WikiSearchResponseDto>(raw)?
+        assert resp.query == "Porsche 911"
+        assert resp.results.len() == 2
+        assert resp.results[0].url == "https://hotwheels.fandom.com/wiki/Porsche_911_GT3_RS_(2016)"
+    }
+}

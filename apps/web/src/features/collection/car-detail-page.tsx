@@ -11,14 +11,16 @@ import {
   CarProfile,
   Copy,
   Heart,
+  MagnifyingGlass,
   MapPin,
   PencilSimple,
+  Plus,
   QrCode,
   Star,
   Trash,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
-import { getCarImageUrl } from '@castline/api-client';
+import { getCarImageUrl, type WikiSearchItem } from '@castline/api-client';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -89,6 +91,8 @@ export function CarDetailPage({ carId }: { carId: string }) {
   const [uploadFiles, setUploadFiles] = useState<File[]>([]);
   const [uploadProgress, setUploadProgress] = useState<Record<string, number>>({});
   const [uploading, setUploading] = useState(false);
+  const [wikiResults, setWikiResults] = useState<WikiSearchItem[] | null>(null);
+  const [wikiSearching, setWikiSearching] = useState(false);
 
   const safeIdx = activeIdx < car.images.length ? activeIdx : 0;
   const activeImage = car.images[safeIdx];
@@ -105,6 +109,48 @@ export function CarDetailPage({ carId }: { carId: string }) {
       return [];
     }
   })();
+
+  const isHotWheels = car.diecast_manufacturer_name.toLowerCase() === 'hot wheels';
+  const hasHotWheelsWikiLink = links.some((u) => u.includes('hotwheels.fandom.com'));
+
+  const formatReferenceLabel = (url: string): string => {
+    const marker = 'hotwheels.fandom.com/wiki/';
+    const idx = url.indexOf(marker);
+    if (idx !== -1) {
+      const slug = url.slice(idx + marker.length).split(/[?#]/)[0] ?? '';
+      try {
+        return `Hot Wheels Wiki — ${decodeURIComponent(slug).replace(/_/g, ' ')}`;
+      } catch {
+        return `Hot Wheels Wiki — ${slug.replace(/_/g, ' ')}`;
+      }
+    }
+    return url;
+  };
+
+  const linkWikiMutation = useMutation({
+    mutationFn: (wikiUrl: string) =>
+      api.cars.update(car.id, {
+        reference_links: JSON.stringify(links.includes(wikiUrl) ? links : [...links, wikiUrl]),
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.cars.detail(car.id) });
+      setWikiResults(null);
+      toast.success('Hot Wheels Wiki link saved');
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const handleFindWiki = async () => {
+    setWikiSearching(true);
+    try {
+      const res = await api.wiki.searchHotWheels(title);
+      setWikiResults(res.results);
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setWikiSearching(false);
+    }
+  };
 
   const duplicateMutation = useMutation({
     mutationFn: () => api.cars.duplicate(car.id),
@@ -653,27 +699,93 @@ export function CarDetailPage({ carId }: { carId: string }) {
             </Card>
           )}
 
-          {links.length > 0 && (
+          {(links.length > 0 || isHotWheels) && (
             <Card>
               <CardHeader className="pb-2">
                 <CardTitle>References</CardTitle>
               </CardHeader>
-              <CardContent>
-                <ul className="space-y-1.5">
-                  {links.map((url) => (
-                    <li key={url}>
+              <CardContent className="space-y-3">
+                {links.length > 0 && (
+                  <ul className="space-y-1.5">
+                    {links.map((url) => (
+                      <li key={url}>
+                        <a
+                          href={url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 text-sm text-foreground underline underline-offset-4 hover:text-muted-foreground break-all"
+                        >
+                          <ArrowSquareOut size={14} className="shrink-0" />
+                          {formatReferenceLabel(url)}
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {isHotWheels && !hasHotWheelsWikiLink && (
+                  <div className="space-y-2 border-t border-border/60 pt-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={wikiSearching}
+                        onClick={() => void handleFindWiki()}
+                      >
+                        <MagnifyingGlass size={14} />
+                        {wikiSearching ? 'Searching Wiki…' : 'Find on Hot Wheels Wiki'}
+                      </Button>
                       <a
-                        href={url}
+                        href={`https://hotwheels.fandom.com/wiki/Special:Search?query=${encodeURIComponent(title)}`}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 text-sm text-foreground underline underline-offset-4 hover:text-muted-foreground break-all"
+                        className="inline-flex items-center gap-1 text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
                       >
-                        <ArrowSquareOut size={14} className="shrink-0" />
-                        {url}
+                        <ArrowSquareOut size={12} />
+                        Search Wiki
                       </a>
-                    </li>
-                  ))}
-                </ul>
+                    </div>
+
+                    {wikiResults && wikiResults.length === 0 && (
+                      <p className="text-xs text-muted-foreground">
+                        No exact match found — try &ldquo;Search Wiki&rdquo; above.
+                      </p>
+                    )}
+
+                    {wikiResults && wikiResults.length > 0 && (
+                      <ul className="space-y-1.5">
+                        {wikiResults.map((item) => (
+                          <li
+                            key={item.url}
+                            className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs"
+                          >
+                            <a
+                              href={item.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex min-w-0 items-center gap-1 truncate font-medium text-foreground hover:underline"
+                            >
+                              <ArrowSquareOut size={12} className="shrink-0" />
+                              <span className="truncate">{item.title}</span>
+                            </a>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="h-6 shrink-0 px-2 text-[11px]"
+                              disabled={linkWikiMutation.isPending}
+                              onClick={() => linkWikiMutation.mutate(item.url)}
+                            >
+                              <Plus size={11} weight="bold" />
+                              Link
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
               </CardContent>
             </Card>
           )}
