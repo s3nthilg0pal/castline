@@ -135,8 +135,8 @@ test.describe('Castline Phase 1 E2E', () => {
     // 9. Return to car detail, duplicate, archive duplicate, and delete both
     await page.goto(carUrl);
     await page.getByRole('button', { name: 'Duplicate' }).click();
-    await expect(page.getByRole('heading', { name: 'E2E Test Countach' })).toBeVisible();
     await page.waitForURL((u) => u.href !== carUrl);
+    await expect(page.getByRole('heading', { level: 1, name: 'E2E Test Countach' })).toBeVisible();
 
     // Archive duplicate
     await page.getByRole('button', { name: 'Archive' }).click();
