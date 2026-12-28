@@ -994,6 +994,7 @@ export interface components {
             location_id?: string | null;
             location_name?: string | null;
             is_favourite: boolean;
+            is_public: boolean;
             archived_at?: string | null;
             /** Format: uuid */
             primary_image_id?: string | null;
@@ -1056,6 +1057,7 @@ export interface components {
             /** @description JSON object string of custom attributes. */
             custom_attributes: string;
             is_favourite: boolean;
+            is_public: boolean;
             archived_at?: string | null;
             short_code?: string | null;
             images: components["schemas"]["CarImage"][];
@@ -1123,6 +1125,8 @@ export interface components {
             reference_links?: string | null;
             custom_attributes?: string | null;
             is_favourite?: boolean | null;
+            /** @default true */
+            is_public: boolean | null;
             tag_ids?: string[] | null;
         };
         UpdateCarRequest: {
@@ -1166,6 +1170,7 @@ export interface components {
             reference_links?: string | null;
             custom_attributes?: string | null;
             is_favourite?: boolean | null;
+            is_public?: boolean | null;
             tag_ids?: string[] | null;
         };
         FavouriteRequest: {
@@ -1488,6 +1493,7 @@ export interface components {
             location_id?: string | null;
             ownership_status?: components["schemas"]["OwnershipStatus"];
             is_favourite?: boolean | null;
+            is_public?: boolean | null;
         };
         BulkCarsResponse: {
             affected: number;

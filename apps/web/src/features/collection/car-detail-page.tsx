@@ -10,6 +10,8 @@ import {
   ArrowsOutCardinal,
   CarProfile,
   Copy,
+  Eye,
+  EyeSlash,
   Heart,
   MagnifyingGlass,
   MapPin,
@@ -149,6 +151,16 @@ export function CarDetailPage({ carId }: { carId: string }) {
       void qc.invalidateQueries({ queryKey: queryKeys.cars.all });
       toast.success('Duplicated entry');
       void navigate({ to: '/cars/$carId', params: { carId: created.id } });
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const publicMutation = useMutation({
+    mutationFn: (next: boolean) => api.cars.update(car.id, { is_public: next }),
+    onSuccess: (updated) => {
+      qc.setQueryData(queryKeys.cars.detail(car.id), updated);
+      void qc.invalidateQueries({ queryKey: ['cars', 'infinite'] });
+      toast.success(updated.is_public ? 'Shown in Guest Portal' : 'Hidden from Guest Portal');
     },
     onError: (err: Error) => toast.error(err.message),
   });
@@ -299,6 +311,21 @@ export function CarDetailPage({ carId }: { carId: string }) {
               className={car.is_favourite ? 'text-rose-500' : undefined}
             />
             {car.is_favourite ? 'Favourited' : 'Favourite'}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            aria-pressed={car.is_public}
+            disabled={publicMutation.isPending}
+            title={car.is_public ? 'Shown in Guest Portal' : 'Hidden from Guest Portal'}
+            onClick={() => publicMutation.mutate(!car.is_public)}
+          >
+            {car.is_public ? (
+              <Eye size={14} className="text-primary" />
+            ) : (
+              <EyeSlash size={14} className="text-muted-foreground" />
+            )}
+            {car.is_public ? 'Guest Portal' : 'Hidden'}
           </Button>
           <Button variant="outline" size="sm" onClick={() => setQrOpen(true)}>
             <QrCode size={14} />
@@ -545,14 +572,15 @@ export function CarDetailPage({ carId }: { carId: string }) {
                   {car.edition_name}
                 </Badge>
               )}
+              {!car.is_public && (
+                <Badge variant="outline" className="gap-1 text-muted-foreground">
+                  <EyeSlash size={12} />
+                  Private
+                </Badge>
+              )}
               {car.archived_at && <Badge variant="destructive">Archived</Badge>}
             </div>
             <h1 className="text-2xl font-semibold tracking-tight text-foreground">{title}</h1>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {car.diecast_manufacturer_name}
-              {car.series_name ? ` · ${car.series_name}` : ''}
-              {car.release_year ? ` · ${car.release_year}` : ''}
-            </p>
           </div>
 
           {car.tags.length > 0 && (

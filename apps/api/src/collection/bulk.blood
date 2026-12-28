@@ -16,6 +16,7 @@ pub struct BulkCarsReq {
     pub location_id: Option<str> = .None,
     pub ownership_status: Option<str> = .None,
     pub is_favourite: Option<bool> = .None,
+    pub is_public: Option<bool> = .None,
 }
 
 @derive(std.Json)
@@ -197,6 +198,7 @@ WHERE car_id = ANY(string_to_array($car_csv, ',')::uuid[])
         .None => Option.None,
     }
     let fav = body.is_favourite
+    let pub_opt = body.is_public
 
     let sets: Vec<sql.Query> = []
     if dm_id is .Some(v) {
@@ -227,6 +229,9 @@ WHERE car_id = ANY(string_to_array($car_csv, ',')::uuid[])
     }
     if fav is .Some(b) {
         sets.push(sql"is_favourite = $b")
+    }
+    if pub_opt is .Some(b) {
+        sets.push(sql"is_public = $b")
     }
     if sets.is_empty() {
         return json_error(422, "validation_error", "update_fields requires at least one field to update", req_id)

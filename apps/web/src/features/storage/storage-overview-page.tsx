@@ -184,9 +184,6 @@ export function StorageOverviewPage() {
       <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">Storage</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Track rooms, display cabinets, shelves, and storage boxes across your collection.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

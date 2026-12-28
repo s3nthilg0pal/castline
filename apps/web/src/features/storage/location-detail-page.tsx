@@ -207,9 +207,6 @@ export function LocationDetailPage({ locationId }: { locationId: string }) {
             )}
           </div>
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">{location.name}</h1>
-          {location.description && (
-            <p className="text-sm text-muted-foreground">{location.description}</p>
-          )}
           <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-muted-foreground tabular-nums">
             <span>
               <strong className="text-foreground">{location.car_count}</strong> direct

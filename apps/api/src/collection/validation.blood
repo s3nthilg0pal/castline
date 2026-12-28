@@ -36,6 +36,7 @@ pub struct ValidatedCarData {
     pub reference_links: str,
     pub custom_attributes: str,
     pub is_favourite: bool,
+    pub is_public: bool,
     pub tag_ids: Option<Vec<str>>,
 }
 
@@ -223,6 +224,7 @@ pub fn validate_create_car(req: CreateCarReq) -> ValidatedCarData fails { Valida
         reference_links: ref_links,
         custom_attributes: custom_attrs,
         is_favourite: req.is_favourite ?? false,
+        is_public: req.is_public ?? true,
         tag_ids: check_tag_ids(req.tag_ids)?,
     }
 }
@@ -349,6 +351,7 @@ pub fn merge_update_car(existing: CarDetailRow, req: UpdateCarReq) -> ValidatedC
         .None => existing.custom_attributes.clone(),
     }
     let fav = req.is_favourite ?? existing.is_favourite
+    let pub_flag = req.is_public ?? existing.is_public
 
     ValidatedCarData {
         vehicle_model: model,
@@ -384,6 +387,7 @@ pub fn merge_update_car(existing: CarDetailRow, req: UpdateCarReq) -> ValidatedC
         reference_links: ref_links,
         custom_attributes: custom_attrs,
         is_favourite: fav,
+        is_public: pub_flag,
         tag_ids: check_tag_ids(req.tag_ids)?,
     }
 }

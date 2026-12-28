@@ -353,9 +353,6 @@ export function ManagePage() {
     <div className="mx-auto max-w-[1100px] space-y-6 px-4 py-6 sm:px-6 lg:px-8">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-foreground">Manage Reference</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Organise manufacturers, series, scales, editions, tags, and custom attributes.
-        </p>
       </div>
 
       <Tabs defaultValue="diecast">

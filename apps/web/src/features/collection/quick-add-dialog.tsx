@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Heart, WarningCircle } from '@phosphor-icons/react';
+import { Eye, EyeSlash, Heart, WarningCircle } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import type { CarIdentifyResponse } from '@castline/api-client';
 import {
@@ -44,6 +44,7 @@ export function QuickAddDialog({ open, onOpenChange, defaultLocationId }: QuickA
   const [colour, setColour] = useState('');
   const [quantity, setQuantity] = useState('1');
   const [isFavourite, setIsFavourite] = useState(false);
+  const [isPublic, setIsPublic] = useState(true);
   const [files, setFiles] = useState<File[]>([]);
   const [progress, setProgress] = useState<Record<string, number>>({});
   const [referenceLinks, setReferenceLinks] = useState<string[]>([]);
@@ -78,6 +79,7 @@ export function QuickAddDialog({ open, onOpenChange, defaultLocationId }: QuickA
     setColour('');
     setQuantity('1');
     setIsFavourite(false);
+    setIsPublic(true);
     setFiles([]);
     setProgress({});
     setReferenceLinks([]);
@@ -120,6 +122,7 @@ export function QuickAddDialog({ open, onOpenChange, defaultLocationId }: QuickA
         colour: colour.trim() || null,
         quantity: qtyNum,
         is_favourite: isFavourite,
+        is_public: isPublic,
         reference_links: referenceLinks.length > 0 ? JSON.stringify(referenceLinks) : undefined,
       });
 
@@ -414,7 +417,7 @@ export function QuickAddDialog({ open, onOpenChange, defaultLocationId }: QuickA
               />
             </div>
 
-            <div className="flex items-end pb-1">
+            <div className="flex flex-wrap items-end gap-2 pb-1">
               <button
                 type="button"
                 aria-pressed={isFavourite}
@@ -427,6 +430,20 @@ export function QuickAddDialog({ open, onOpenChange, defaultLocationId }: QuickA
                   className={isFavourite ? 'text-rose-500' : 'text-muted-foreground'}
                 />
                 {isFavourite ? 'Favourited' : 'Favourite'}
+              </button>
+              <button
+                type="button"
+                aria-pressed={isPublic}
+                onClick={() => setIsPublic((prev) => !prev)}
+                title={isPublic ? 'Shown in Guest Portal' : 'Hidden from Guest Portal'}
+                className="inline-flex h-9 items-center gap-2 rounded-md border border-border px-3 text-sm font-medium transition-colors hover:bg-accent cursor-pointer"
+              >
+                {isPublic ? (
+                  <Eye size={16} className="text-primary" />
+                ) : (
+                  <EyeSlash size={16} className="text-muted-foreground" />
+                )}
+                {isPublic ? 'Guest Portal' : 'Private'}
               </button>
             </div>
           </div>

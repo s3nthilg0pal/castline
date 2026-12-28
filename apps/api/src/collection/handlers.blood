@@ -114,7 +114,7 @@ INSERT INTO cars (
     edition_id, variant, material, production_quantity, production_number,
     packaging_type, quantity, purchase_date, purchase_price, purchase_currency,
     purchased_from, vehicle_condition, packaging_condition, ownership_status,
-    location_id, notes, reference_links, custom_attributes, is_favourite, short_code
+    location_id, notes, reference_links, custom_attributes, is_favourite, is_public, short_code
 )
 SELECT
     vehicle_model, diecast_manufacturer_id, vehicle_manufacturer_id, vehicle_generation,
@@ -123,7 +123,7 @@ SELECT
     edition_id, variant, material, production_quantity, production_number,
     packaging_type, quantity, purchase_date, purchase_price, purchase_currency,
     purchased_from, vehicle_condition, packaging_condition, 'owned',
-    location_id, notes, reference_links, custom_attributes, FALSE, $sc_opt
+    location_id, notes, reference_links, custom_attributes, FALSE, is_public, $sc_opt
 FROM cars
 WHERE id = CAST($id AS uuid)
 RETURNING id::text AS id

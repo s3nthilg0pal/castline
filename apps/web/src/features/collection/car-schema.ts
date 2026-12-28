@@ -147,6 +147,7 @@ export const carFormSchema = z.object({
   notes: z.string().optional(),
   reference_links_text: z.string().optional(),
   is_favourite: z.boolean(),
+  is_public: z.boolean(),
   tag_ids: z.array(z.string()),
   custom_attributes: z
     .record(
@@ -196,6 +197,7 @@ export function emptyCarFormValues(defaults?: {
     notes: '',
     reference_links_text: '',
     is_favourite: false,
+    is_public: true,
     tag_ids: [],
     custom_attributes: {},
   };
@@ -256,6 +258,7 @@ export function carFormToCreatePayload(values: CarFormValues): CreateCarRequest 
     reference_links: JSON.stringify(links),
     custom_attributes: serializeAttrs(values.custom_attributes),
     is_favourite: values.is_favourite,
+    is_public: values.is_public,
     tag_ids: values.tag_ids,
   };
 }
@@ -304,6 +307,7 @@ export function carFormToUpdatePayload(values: CarFormValues): UpdateCarRequest 
     reference_links: JSON.stringify(links),
     custom_attributes: serializeAttrs(values.custom_attributes),
     is_favourite: values.is_favourite,
+    is_public: values.is_public,
     tag_ids: values.tag_ids,
   };
 }

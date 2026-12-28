@@ -1,7 +1,7 @@
 namespace castline_api
 
 // Strictly sanitized read-only HTTP handlers for the public Guest Portal (/api/public/*).
-// Every query filters cars by `c.archived_at IS NULL AND c.ownership_status = 'owned'`.
+// Every query filters cars by `c.archived_at IS NULL AND c.ownership_status = 'owned' AND c.is_public = TRUE`.
 
 const PUBLIC_CAR_SUMMARY_SELECT: str = """
 SELECT c.id::text AS id,
@@ -117,14 +117,14 @@ pub fn handle_public_summary(req_id: str) -> http.Response needs { sql.Db } {
 SELECT count(*)::bigint AS total_entries,
        coalesce(sum(quantity), 0)::bigint AS total_quantity
 FROM cars
-WHERE archived_at IS NULL AND ownership_status = 'owned'
+WHERE archived_at IS NULL AND ownership_status = 'owned' AND is_public = TRUE
 """.query_one<PublicSummaryCountsRow>() catch { err => return map_sql_error(err, req_id) }
 
     let dm_facets = sql"""
 SELECT dm.id::text AS id, dm.name, count(c.id)::bigint AS car_count
 FROM diecast_manufacturers dm
 INNER JOIN cars c ON c.diecast_manufacturer_id = dm.id
-WHERE c.archived_at IS NULL AND c.ownership_status = 'owned'
+WHERE c.archived_at IS NULL AND c.ownership_status = 'owned' AND c.is_public = TRUE
 GROUP BY dm.id, dm.name
 ORDER BY lower(dm.name) ASC
 """.query_as<PublicFacetDto>() catch { err => return map_sql_error(err, req_id) }
@@ -133,7 +133,7 @@ ORDER BY lower(dm.name) ASC
 SELECT vm.id::text AS id, vm.name, count(c.id)::bigint AS car_count
 FROM vehicle_manufacturers vm
 INNER JOIN cars c ON c.vehicle_manufacturer_id = vm.id
-WHERE c.archived_at IS NULL AND c.ownership_status = 'owned'
+WHERE c.archived_at IS NULL AND c.ownership_status = 'owned' AND c.is_public = TRUE
 GROUP BY vm.id, vm.name
 ORDER BY lower(vm.name) ASC
 """.query_as<PublicFacetDto>() catch { err => return map_sql_error(err, req_id) }
@@ -142,7 +142,7 @@ ORDER BY lower(vm.name) ASC
 SELECT sc.id::text AS id, sc.label AS name, count(c.id)::bigint AS car_count
 FROM scales sc
 INNER JOIN cars c ON c.scale_id = sc.id
-WHERE c.archived_at IS NULL AND c.ownership_status = 'owned'
+WHERE c.archived_at IS NULL AND c.ownership_status = 'owned' AND c.is_public = TRUE
 GROUP BY sc.id, sc.label, sc.sort_order
 ORDER BY sc.sort_order ASC, lower(sc.label) ASC
 """.query_as<PublicFacetDto>() catch { err => return map_sql_error(err, req_id) }
@@ -151,7 +151,7 @@ ORDER BY sc.sort_order ASC, lower(sc.label) ASC
 SELECT ed.id::text AS id, ed.name, ed.color, count(c.id)::bigint AS car_count
 FROM editions ed
 INNER JOIN cars c ON c.edition_id = ed.id
-WHERE c.archived_at IS NULL AND c.ownership_status = 'owned'
+WHERE c.archived_at IS NULL AND c.ownership_status = 'owned' AND c.is_public = TRUE
 GROUP BY ed.id, ed.name, ed.color
 ORDER BY lower(ed.name) ASC
 """.query_as<PublicEditionFacetDto>() catch { err => return map_sql_error(err, req_id) }
@@ -198,6 +198,7 @@ pub fn handle_public_list_cars(req: http.Request, req_id: str) -> http.Response 
     let parts: Vec<sql.Query> = [
         sql.frag("c.archived_at IS NULL"),
         sql.frag("c.ownership_status = 'owned'"),
+        sql.frag("c.is_public = TRUE"),
     ]
     if q_opt is .Some(q) {
         let like_q = "%$q%"
@@ -300,6 +301,7 @@ LEFT JOIN locations loc ON loc.id = c.location_id
 WHERE c.id = CAST($car_id AS uuid)
   AND c.archived_at IS NULL
   AND c.ownership_status = 'owned'
+  AND c.is_public = TRUE
 """.query_opt<PublicCarDetailRow>() catch { err => return map_sql_error(err, req_id) }
 
     let .Some(r) = row_opt else {
@@ -343,6 +345,7 @@ $rel_summary_frag
 WHERE c.id <> CAST($car_id AS uuid)
   AND c.archived_at IS NULL
   AND c.ownership_status = 'owned'
+  AND c.is_public = TRUE
   AND (lower(btrim(c.vehicle_model)) = lower(btrim($rel_model))
        OR c.diecast_manufacturer_id = CAST($rel_dm_id AS uuid))
 ORDER BY CASE WHEN lower(btrim(c.vehicle_model)) = lower(btrim($rel_model)) THEN 0 ELSE 1 END ASC,
@@ -399,7 +402,7 @@ WITH RECURSIVE tree AS (
 direct_counts AS (
     SELECT location_id, count(*)::bigint AS cnt
     FROM cars
-    WHERE archived_at IS NULL AND ownership_status = 'owned' AND location_id IS NOT NULL
+    WHERE archived_at IS NULL AND ownership_status = 'owned' AND is_public = TRUE AND location_id IS NOT NULL
     GROUP BY location_id
 ),
 subtree_counts AS (
@@ -536,14 +539,14 @@ pub fn handle_public_lookup(req: http.Request, req_id: str) -> http.Response nee
         sql"""
 SELECT c.id::text AS id, c.short_code, c.vehicle_model AS label
 FROM cars c
-WHERE c.id = CAST($raw_code AS uuid) AND c.archived_at IS NULL AND c.ownership_status = 'owned'
+WHERE c.id = CAST($raw_code AS uuid) AND c.archived_at IS NULL AND c.ownership_status = 'owned' AND c.is_public = TRUE
 LIMIT 1
 """.query_opt<PublicLookupRow>() catch { err => return map_sql_error(err, req_id) }
     } else {
         sql"""
 SELECT c.id::text AS id, c.short_code, c.vehicle_model AS label
 FROM cars c
-WHERE upper(c.short_code) = upper($raw_code) AND c.archived_at IS NULL AND c.ownership_status = 'owned'
+WHERE upper(c.short_code) = upper($raw_code) AND c.archived_at IS NULL AND c.ownership_status = 'owned' AND c.is_public = TRUE
 LIMIT 1
 """.query_opt<PublicLookupRow>() catch { err => return map_sql_error(err, req_id) }
     }
@@ -590,6 +593,7 @@ INNER JOIN cars c ON c.id = ci.car_id
 WHERE ci.id = CAST($image_id AS uuid)
   AND c.archived_at IS NULL
   AND c.ownership_status = 'owned'
+  AND c.is_public = TRUE
 """.query_opt<CarImageRow>() catch { err => return map_sql_error(err, req_id) }
 
     let .Some(row) = found else {

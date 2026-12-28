@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router';
-import { CarProfile, Heart, Images } from '@phosphor-icons/react';
+import { CarProfile, EyeSlash, Heart, Images } from '@phosphor-icons/react';
 import type { CarSummary } from '@castline/api-client';
 import { getCarImageUrl } from '@castline/api-client';
 import { Badge } from '@/components/ui/badge';
@@ -90,6 +90,18 @@ export function CarCard({
         {car.archived_at && (
           <span className="absolute left-2 top-2 rounded-md bg-zinc-900/80 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-zinc-100">
             Archived
+          </span>
+        )}
+        {!car.archived_at && !car.is_public && (
+          <span
+            className={cn(
+              'absolute top-2 inline-flex items-center gap-1 rounded-md bg-zinc-900/80 px-1.5 py-0.5 text-[10px] font-medium text-zinc-100 backdrop-blur-[2px]',
+              selectable ? 'left-9' : 'left-2',
+            )}
+            title="Hidden from Guest Portal"
+          >
+            <EyeSlash size={11} />
+            Private
           </span>
         )}
       </Link>

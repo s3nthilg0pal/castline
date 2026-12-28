@@ -52,9 +52,6 @@ export function SettingsPage() {
     <div className="mx-auto max-w-3xl space-y-6 px-4 py-6 sm:px-6 lg:px-8">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-foreground">Settings</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Personalise your Castline catalogue defaults and appearance.
-        </p>
       </div>
 
       <Card>

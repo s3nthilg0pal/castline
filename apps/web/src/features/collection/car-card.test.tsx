@@ -39,6 +39,7 @@ const baseCar: CarSummary = {
   location_id: null,
   location_name: null,
   is_favourite: false,
+  is_public: true,
   archived_at: null,
   primary_image_id: null,
   primary_thumb_url: null,

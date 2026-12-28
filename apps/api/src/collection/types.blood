@@ -86,6 +86,7 @@ pub struct CarSummaryRow {
     pub location_id: Option<str>,
     pub location_name: Option<str>,
     pub is_favourite: bool,
+    pub is_public: bool,
     pub archived_at: Option<str>,
     pub primary_image_id: Option<str>,
     pub image_count: i64,
@@ -121,6 +122,7 @@ pub struct CarSummaryDto {
     pub location_id: Option<str>,
     pub location_name: Option<str>,
     pub is_favourite: bool,
+    pub is_public: bool,
     pub archived_at: Option<str>,
     pub primary_image_id: Option<str>,
     pub primary_thumb_url: Option<str>,
@@ -174,6 +176,7 @@ pub struct CarDetailRow {
     pub reference_links: str,
     pub custom_attributes: str,
     pub is_favourite: bool,
+    pub is_public: bool,
     pub archived_at: Option<str>,
     pub short_code: Option<str>,
     pub created_at: str,
@@ -224,6 +227,7 @@ pub struct CarDetailDto {
     pub reference_links: str,
     pub custom_attributes: str,
     pub is_favourite: bool,
+    pub is_public: bool,
     pub archived_at: Option<str>,
     pub short_code: Option<str>,
     pub images: Vec<CarImageDto>,
@@ -310,6 +314,7 @@ pub struct CreateCarReq {
     pub reference_links: Option<str> = .None,
     pub custom_attributes: Option<str> = .None,
     pub is_favourite: Option<bool> = .None,
+    pub is_public: Option<bool> = .None,
     pub tag_ids: Option<Vec<str>> = .None,
 }
 
@@ -348,6 +353,7 @@ pub struct UpdateCarReq {
     pub reference_links: Option<str> = .None,
     pub custom_attributes: Option<str> = .None,
     pub is_favourite: Option<bool> = .None,
+    pub is_public: Option<bool> = .None,
     pub tag_ids: Option<Vec<str>> = .None,
 }
 

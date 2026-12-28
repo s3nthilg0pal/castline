@@ -45,6 +45,7 @@ SELECT c.id::text AS id,
        c.reference_links::text AS reference_links,
        c.custom_attributes::text AS custom_attributes,
        c.is_favourite,
+       c.is_public,
        c.archived_at::text AS archived_at,
        c.short_code,
        c.created_at::text AS created_at,
@@ -86,6 +87,7 @@ SELECT c.id::text AS id,
        c.location_id::text AS location_id,
        loc.name AS location_name,
        c.is_favourite,
+       c.is_public,
        c.archived_at::text AS archived_at,
        pimg.id::text AS primary_image_id,
        coalesce(imgc.cnt, 0)::bigint AS image_count,
@@ -278,6 +280,7 @@ ORDER BY lower(t.name) ASC
             location_id: r.location_id,
             location_name: r.location_name,
             is_favourite: r.is_favourite,
+            is_public: r.is_public,
             archived_at: r.archived_at,
             primary_image_id: r.primary_image_id,
             primary_thumb_url: thumb_url,
@@ -440,6 +443,7 @@ pub fn load_car_detail(car_id: str) -> Option<CarDetailDto> needs { sql.Db } fai
         reference_links: r.reference_links,
         custom_attributes: r.custom_attributes,
         is_favourite: r.is_favourite,
+        is_public: r.is_public,
         archived_at: r.archived_at,
         short_code: r.short_code,
         images: images,
@@ -493,6 +497,7 @@ pub fn insert_car(d: ValidatedCarData, short_code: Option<str>) -> str needs { s
     let ref_links = d.reference_links
     let custom_attrs = d.custom_attributes
     let fav = d.is_favourite
+    let pub_flag = d.is_public
 
     let row = sql"""
 INSERT INTO cars (
@@ -502,7 +507,7 @@ INSERT INTO cars (
     edition_id, variant, material, production_quantity, production_number,
     packaging_type, quantity, purchase_date, purchase_price, purchase_currency,
     purchased_from, vehicle_condition, packaging_condition, ownership_status,
-    location_id, notes, reference_links, custom_attributes, is_favourite, short_code
+    location_id, notes, reference_links, custom_attributes, is_favourite, is_public, short_code
 ) VALUES (
     $v_model, CAST($dm_id AS uuid), CAST($vm_id AS uuid), $v_gen,
     $v_year, CAST($cat_id AS uuid), $colour, $livery, $origin,
@@ -510,7 +515,7 @@ INSERT INTO cars (
     CAST($ed_id AS uuid), $variant, $material, $prod_qty, $prod_num,
     $pkg, $qty, CAST($p_date AS date), CAST($p_price AS numeric(12,2)), $p_curr,
     $seller, $v_cond, $p_cond, $status,
-    CAST($loc_id AS uuid), $notes, CAST($ref_links AS jsonb), CAST($custom_attrs AS jsonb), $fav, $short_code
+    CAST($loc_id AS uuid), $notes, CAST($ref_links AS jsonb), CAST($custom_attrs AS jsonb), $fav, $pub_flag, $short_code
 )
 RETURNING id::text AS id
 """.returning_one<IdRow>()?
@@ -554,6 +559,7 @@ pub fn update_car_row(car_id: str, d: ValidatedCarData) needs { sql.Db } fails {
     let ref_links = d.reference_links
     let custom_attrs = d.custom_attributes
     let fav = d.is_favourite
+    let pub_flag = d.is_public
 
     let _ = sql"""
 UPDATE cars SET
@@ -589,7 +595,8 @@ UPDATE cars SET
     notes = $notes,
     reference_links = CAST($ref_links AS jsonb),
     custom_attributes = CAST($custom_attrs AS jsonb),
-    is_favourite = $fav
+    is_favourite = $fav,
+    is_public = $pub_flag
 WHERE id = CAST($car_id AS uuid)
 """.exec()?
 

@@ -294,11 +294,6 @@ function GaragePage({ onOpen }: { onOpen: (to: string) => void }) {
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">
             {summary?.portal_title ?? 'Castline Garage'}
           </h1>
-          <p className="mt-0.5 text-sm text-muted-foreground">
-            {summary
-              ? `${summary.total_entries.toLocaleString()} unique models · ${summary.total_quantity.toLocaleString()} total cars · Read-only showcase`
-              : 'Read-only diecast model car showcase'}
-          </p>
         </div>
       </div>
 
@@ -528,11 +523,6 @@ function CarDetailPage({ carId, onOpen }: { carId: string; onOpen: (to: string) 
               )}
             </div>
             <h1 className="text-2xl font-semibold tracking-tight text-foreground">{title}</h1>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {car.diecast_manufacturer_name}
-              {car.series_name ? ` · ${car.series_name}` : ''}
-              {car.release_year ? ` · ${car.release_year}` : ''}
-            </p>
           </div>
 
           {car.tags.length > 0 && (

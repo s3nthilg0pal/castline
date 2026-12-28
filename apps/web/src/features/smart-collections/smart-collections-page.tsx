@@ -137,9 +137,6 @@ export function SmartCollectionsPage() {
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">
             Smart Collections
           </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Saved dynamic filter views that stay automatically up to date as your garage grows.
-          </p>
         </div>
         <Button size="sm" onClick={() => setCreateOpen(true)}>
           <Plus size={15} weight="bold" />

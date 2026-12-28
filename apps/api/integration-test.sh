@@ -87,12 +87,14 @@ echo "[6/12] Testing car creation (minimal required + validation 422)..."
 CAR1="$(curl -fsS "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
   -d "{\"vehicle_model\":\"GT-R Nismo\",\"diecast_manufacturer_id\":\"${MINI_GT_ID}\"}" \
   "${BASE}/api/cars")"
-CAR1_ID="$(echo "$CAR1" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['purchase_currency']=='NZD' and d['quantity']==1 and d['ownership_status']=='owned'; print(d['id'])")"
+CAR1_ID="$(echo "$CAR1" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['purchase_currency']=='NZD' and d['quantity']==1 and d['ownership_status']=='owned' and d['is_public'] is True; print(d['id'])")"
 
 CAR2="$(curl -fsS "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
-  -d "{\"vehicle_model\":\"GT-R Nismo\",\"diecast_manufacturer_id\":\"${MINI_GT_ID}\",\"scale_id\":\"${SCALE_64_ID}\",\"casting_number\":\"MGT-999\",\"purchase_price\":\"34.50\",\"is_favourite\":true,\"tag_ids\":[\"${TAG_JDM_ID}\"]}" \
+  -d "{\"vehicle_model\":\"GT-R Nismo\",\"diecast_manufacturer_id\":\"${MINI_GT_ID}\",\"scale_id\":\"${SCALE_64_ID}\",\"casting_number\":\"MGT-999\",\"purchase_price\":\"34.50\",\"is_favourite\":true,\"is_public\":false,\"tag_ids\":[\"${TAG_JDM_ID}\"]}" \
   "${BASE}/api/cars")"
-CAR2_ID="$(echo "$CAR2" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['purchase_price']=='34.50' and len(d['tags'])==1; print(d['id'])")"
+CAR2_ID="$(echo "$CAR2" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['purchase_price']=='34.50' and d['is_public'] is False and len(d['tags'])==1; print(d['id'])")"
+curl -fsS "${AUTH[@]}" -X PATCH -H 'Content-Type: application/json' -d '{"is_public":true}' "${BASE}/api/cars/${CAR2_ID}" | python3 -c "import sys,json; assert json.load(sys.stdin)['is_public'] is True"
+curl -fsS "${AUTH[@]}" -X PATCH -H 'Content-Type: application/json' -d '{"is_public":false}' "${BASE}/api/cars/${CAR2_ID}" | python3 -c "import sys,json; assert json.load(sys.stdin)['is_public'] is False"
 
 echo "[7/12] Testing search, combined filters, sorting, and pagination..."
 curl -fsS "${AUTH[@]}" "${BASE}/api/cars?q=GRJ92" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['total']==1 and d['items'][0]['vehicle_model']=='Skyline GT-R'"

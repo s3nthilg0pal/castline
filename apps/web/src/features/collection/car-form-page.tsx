@@ -14,6 +14,7 @@ import type { CarDetail, CarIdentifyResponse, WikiSearchItem } from '@castline/a
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import {
@@ -91,6 +92,7 @@ function detailToFormValues(car: CarDetail): CarFormValues {
     notes: car.notes ?? '',
     reference_links_text: links,
     is_favourite: car.is_favourite,
+    is_public: car.is_public,
     tag_ids: car.tags.map((t) => t.id),
     custom_attributes: parseCustomAttributes(car.custom_attributes),
   };
@@ -364,9 +366,6 @@ export function CarFormPage({ existing }: { existing?: CarDetail }) {
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">
             {existing ? 'Edit Car' : 'Add Car'}
           </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Only vehicle model and brand are required. Every other field is optional.
-          </p>
         </div>
       </div>
 
@@ -783,6 +782,27 @@ export function CarFormPage({ existing }: { existing?: CarDetail }) {
                     min={0}
                     value={field.state.value}
                     onChange={(e) => field.handleChange(e.target.value)}
+                  />
+                </div>
+              )}
+            </form.Field>
+
+            <form.Field name="is_public">
+              {(field) => (
+                <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 sm:col-span-2">
+                  <div className="space-y-0.5">
+                    <Label htmlFor="f-public" className="cursor-pointer">
+                      Show in Guest Portal
+                    </Label>
+                    <p className="text-xs text-muted-foreground">
+                      Visible on your public read-only Castline Garage showcase when owned and
+                      active.
+                    </p>
+                  </div>
+                  <Switch
+                    id="f-public"
+                    checked={field.state.value}
+                    onCheckedChange={(checked) => field.handleChange(checked)}
                   />
                 </div>
               )}

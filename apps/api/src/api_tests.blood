@@ -43,13 +43,20 @@ test "CreateCarReq and UpdateCarReq decode with omitted optional fields" {
     assert data.quantity == 1i64
     assert data.purchase_currency == "NZD"
     assert data.ownership_status == "owned"
+    assert data.is_public
     assert data.reference_links == "[]"
     assert data.custom_attributes == "{}"
 
-    let patch_json = r#"{"colour":"Guards Red","is_favourite":true}"#
+    let priv_json = r#"{"vehicle_model":"F40","diecast_manufacturer_id":"01a2bb25-c313-7bf1-9aca-ee5eb6483601","is_public":false}"#
+    let priv_req = std.json.decode<CreateCarReq>(priv_json)?
+    let priv_data = validate_create_car(priv_req)?
+    assert !priv_data.is_public
+
+    let patch_json = r#"{"colour":"Guards Red","is_favourite":true,"is_public":false}"#
     let patch = std.json.decode<UpdateCarReq>(patch_json)?
     assert patch.colour == .Some("Guards Red")
     assert patch.is_favourite == .Some(true)
+    assert patch.is_public == .Some(false)
     assert patch.vehicle_model.is_none()
 }
 
