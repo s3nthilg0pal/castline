@@ -44,6 +44,7 @@ import {
   relatedCarsQueryOptions,
 } from '@/lib/query-options';
 import { normalizeImageForUpload } from '@/lib/image-normalize';
+import { formatReferenceLinkLabel, getBrandWikiInfo } from '@/lib/wiki';
 import { cn, formatBytes, formatMoney, getEditionBadgeClasses } from '@/lib/utils';
 import { useFavouriteMutation } from './hooks/use-favourite-mutation';
 import { ImageLightbox } from './image-lightbox';
@@ -110,22 +111,8 @@ export function CarDetailPage({ carId }: { carId: string }) {
     }
   })();
 
-  const isHotWheels = car.diecast_manufacturer_name.toLowerCase() === 'hot wheels';
-  const hasHotWheelsWikiLink = links.some((u) => u.includes('hotwheels.fandom.com'));
-
-  const formatReferenceLabel = (url: string): string => {
-    const marker = 'hotwheels.fandom.com/wiki/';
-    const idx = url.indexOf(marker);
-    if (idx !== -1) {
-      const slug = url.slice(idx + marker.length).split(/[?#]/)[0] ?? '';
-      try {
-        return `Hot Wheels Wiki — ${decodeURIComponent(slug).replace(/_/g, ' ')}`;
-      } catch {
-        return `Hot Wheels Wiki — ${slug.replace(/_/g, ' ')}`;
-      }
-    }
-    return url;
-  };
+  const brandWiki = getBrandWikiInfo(car.diecast_manufacturer_name);
+  const hasBrandWikiLink = brandWiki ? links.some((u) => u.includes(brandWiki.host)) : false;
 
   const linkWikiMutation = useMutation({
     mutationFn: (wikiUrl: string) =>
@@ -135,15 +122,19 @@ export function CarDetailPage({ carId }: { carId: string }) {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.cars.detail(car.id) });
       setWikiResults(null);
-      toast.success('Hot Wheels Wiki link saved');
+      toast.success(`${brandWiki?.label ?? 'Wiki'} link saved`);
     },
     onError: (err: Error) => toast.error(err.message),
   });
 
   const handleFindWiki = async () => {
+    if (!brandWiki) return;
     setWikiSearching(true);
     try {
-      const res = await api.wiki.searchHotWheels(title);
+      const res =
+        brandWiki.kind === 'matchbox'
+          ? await api.wiki.searchMatchbox(title)
+          : await api.wiki.searchHotWheels(title);
       setWikiResults(res.results);
     } catch (err) {
       toast.error((err as Error).message);
@@ -699,7 +690,7 @@ export function CarDetailPage({ carId }: { carId: string }) {
             </Card>
           )}
 
-          {(links.length > 0 || isHotWheels) && (
+          {(links.length > 0 || Boolean(brandWiki)) && (
             <Card>
               <CardHeader className="pb-2">
                 <CardTitle>References</CardTitle>
@@ -716,14 +707,14 @@ export function CarDetailPage({ carId }: { carId: string }) {
                           className="inline-flex items-center gap-1.5 text-sm text-foreground underline underline-offset-4 hover:text-muted-foreground break-all"
                         >
                           <ArrowSquareOut size={14} className="shrink-0" />
-                          {formatReferenceLabel(url)}
+                          {formatReferenceLinkLabel(url)}
                         </a>
                       </li>
                     ))}
                   </ul>
                 )}
 
-                {isHotWheels && !hasHotWheelsWikiLink && (
+                {brandWiki && !hasBrandWikiLink && (
                   <div className="space-y-2 border-t border-border/60 pt-2.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <Button
@@ -734,10 +725,10 @@ export function CarDetailPage({ carId }: { carId: string }) {
                         onClick={() => void handleFindWiki()}
                       >
                         <MagnifyingGlass size={14} />
-                        {wikiSearching ? 'Searching Wiki…' : 'Find on Hot Wheels Wiki'}
+                        {wikiSearching ? 'Searching Wiki…' : `Find on ${brandWiki.label}`}
                       </Button>
                       <a
-                        href={`https://hotwheels.fandom.com/wiki/Special:Search?query=${encodeURIComponent(title)}`}
+                        href={brandWiki.searchUrl(title)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"

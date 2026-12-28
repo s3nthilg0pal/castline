@@ -232,6 +232,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
     wiki: {
       searchHotWheels: (q: string) =>
         request<WikiSearchResponse>(`/api/wiki/hotwheels?q=${encodeURIComponent(q)}`),
+      searchMatchbox: (q: string) =>
+        request<WikiSearchResponse>(`/api/wiki/matchbox?q=${encodeURIComponent(q)}`),
     },
 
     locations: {

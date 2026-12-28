@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { api } from '@/lib/api';
 import { aiStatusQueryOptions } from '@/lib/query-options';
 import { normalizeImageForUpload } from '@/lib/image-normalize';
+import { getWikiLabelForUrl } from '@/lib/wiki';
 import { cn } from '@/lib/utils';
 
 export interface UnmatchedAiItem {
@@ -171,7 +172,8 @@ export function AiIdentifyBar({
                 className="inline-flex items-center gap-1 font-medium text-primary underline underline-offset-4 hover:text-primary/80"
               >
                 <ArrowSquareOut size={13} className="shrink-0" />
-                Hot Wheels Wiki: {lastResult.wiki_title ?? 'View page'}
+                {getWikiLabelForUrl(lastResult.wiki_url) ?? 'Wiki'}:{' '}
+                {lastResult.wiki_title ?? 'View page'}
               </a>
               <span className="text-[11px] text-muted-foreground">· added to references</span>
             </div>

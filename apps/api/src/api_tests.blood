@@ -354,8 +354,13 @@ test "AI vision helpers strip fences, build valid JSON, and handle status endpoi
     }
 }
 
-test "Hot Wheels wiki helpers encode URLs, deduplicate queries, and serve search endpoint" {
-    assert hotwheels_wiki_url_for_title("Porsche 911 GT3 RS (2016)") == "https://hotwheels.fandom.com/wiki/Porsche_911_GT3_RS_(2016)"
+test "Hot Wheels and Matchbox wiki helpers encode URLs, detect brands, and serve search endpoints" {
+    assert fandom_wiki_url_for_title("hotwheels.fandom.com", "Porsche 911 GT3 RS (2016)") == "https://hotwheels.fandom.com/wiki/Porsche_911_GT3_RS_(2016)"
+    assert fandom_wiki_url_for_title("matchbox.fandom.com", "Porsche 911 Turbo") == "https://matchbox.fandom.com/wiki/Porsche_911_Turbo"
+    assert fandom_wiki_host_for_brand("Hot Wheels") == .Some("hotwheels.fandom.com")
+    assert fandom_wiki_host_for_brand("Matchbox") == .Some("matchbox.fandom.com")
+    assert fandom_wiki_host_for_brand("Match Box") == .Some("matchbox.fandom.com")
+    assert fandom_wiki_host_for_brand("Mini GT").is_none()
     assert build_hotwheels_search_query(.Some("Porsche"), .Some("911 GT3 RS")) == .Some("Porsche 911 GT3 RS")
     assert build_hotwheels_search_query(.Some("Porsche"), .Some("Porsche 911")) == .Some("Porsche 911")
     assert build_hotwheels_search_query(.None, .Some("Twin Mill")) == .Some("Twin Mill")
@@ -376,13 +381,21 @@ test "Hot Wheels wiki helpers encode URLs, deduplicate queries, and serve search
         ai_timeout_ms: 45_000u64,
         ai_allow_private_urls: false,
     }
-    let mock_body = r#"{"query":{"search":[{"title":"Porsche 911 GT3 RS (2016)"},{"title":"2022 Porsche 911 GT3 RS"}]}}"#
-    let stub = http.ClientStubConfig.empty().with_route(http.StubRoute.text(
-        .Get,
-        .Url { url: "https://hotwheels.fandom.com/api.php?action=query&list=search&srnamespace=0&srlimit=5&format=json&srsearch=Porsche+911" },
-        200u16,
-        mock_body,
-    ))
+    let hw_body = r#"{"query":{"search":[{"title":"Porsche 911 GT3 RS (2016)"},{"title":"2022 Porsche 911 GT3 RS"}]}}"#
+    let mb_body = r#"{"query":{"search":[{"title":"Porsche 911 Turbo"}]}}"#
+    let stub = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(
+            .Get,
+            .Url { url: "https://hotwheels.fandom.com/api.php?action=query&list=search&srnamespace=0&srlimit=5&format=json&srsearch=Porsche+911" },
+            200u16,
+            hw_body,
+        ))
+        .with_route(http.StubRoute.text(
+            .Get,
+            .Url { url: "https://matchbox.fandom.com/api.php?action=query&list=search&srnamespace=0&srlimit=5&format=json&srsearch=Porsche+911" },
+            200u16,
+            mb_body,
+        ))
     provide {
         std.sys.Clock.Fixed,
         std.sys.Random.Fixed,
@@ -403,5 +416,17 @@ test "Hot Wheels wiki helpers encode URLs, deduplicate queries, and serve search
         assert resp.query == "Porsche 911"
         assert resp.results.len() == 2
         assert resp.results[0].url == "https://hotwheels.fandom.com/wiki/Porsche_911_GT3_RS_(2016)"
+
+        let st_mb = http.call(.Get, "/api/wiki/matchbox?q=Porsche+911", "Remote-User: senthil\r\nX-Proxy-Secret: tok\r\n")
+        assert st_mb.status == 200
+        let raw_mb = match st_mb.body {
+            .Text(s) => s,
+            .Bytes(b) => std.text.from_utf8_slice(b.view_of())?,
+            _ => "",
+        }
+        let resp_mb = std.json.decode<WikiSearchResponseDto>(raw_mb)?
+        assert resp_mb.query == "Porsche 911"
+        assert resp_mb.results.len() == 1
+        assert resp_mb.results[0].url == "https://matchbox.fandom.com/wiki/Porsche_911_Turbo"
     }
 }

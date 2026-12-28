@@ -32,6 +32,7 @@ import {
   settingsQueryOptions,
 } from '@/lib/query-options';
 import { normalizeImageForUpload } from '@/lib/image-normalize';
+import { getBrandWikiInfo } from '@/lib/wiki';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import {
   carFormSchema,
@@ -234,6 +235,11 @@ export function CarFormPage({ existing }: { existing?: CarDetail }) {
     }
   };
 
+  const selectedBrandName =
+    ref.diecastManufacturers.find((m) => m.id === form.state.values.diecast_manufacturer_id)
+      ?.name ?? '';
+  const activeWiki = getBrandWikiInfo(selectedBrandName) ?? getBrandWikiInfo('Hot Wheels')!;
+
   const handleFindWiki = async () => {
     const model = form.state.values.vehicle_model.trim();
     if (!model) return;
@@ -246,10 +252,13 @@ export function CarFormPage({ existing }: { existing?: CarDetail }) {
         : model;
     setWikiSearching(true);
     try {
-      const res = await api.wiki.searchHotWheels(q);
+      const res =
+        activeWiki.kind === 'matchbox'
+          ? await api.wiki.searchMatchbox(q)
+          : await api.wiki.searchHotWheels(q);
       setWikiResults(res.results);
       if (res.results.length === 0) {
-        toast.info('No matching Hot Wheels Wiki pages found');
+        toast.info(`No matching ${activeWiki.label} pages found`);
       }
     } catch (err) {
       toast.error((err as Error).message);
@@ -980,7 +989,7 @@ export function CarFormPage({ existing }: { existing?: CarDetail }) {
                         onClick={() => void handleFindWiki()}
                       >
                         <MagnifyingGlass size={13} />
-                        {wikiSearching ? 'Searching Wiki…' : 'Find on Hot Wheels Wiki'}
+                        {wikiSearching ? 'Searching Wiki…' : `Find on ${activeWiki.label}`}
                       </Button>
                     </div>
                     <Textarea

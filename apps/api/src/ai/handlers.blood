@@ -278,10 +278,21 @@ pub fn percent_encode_query(s: str) -> str {
     out.to_str() catch { std.Malformed { .. } => s.clone() }
 }
 
-pub fn hotwheels_wiki_url_for_title(title: str) -> str {
+pub fn fandom_wiki_host_for_brand(brand: str) -> Option<str> {
+    let t = brand.trim()
+    if t.eq_ignore_ascii_case("Hot Wheels") || t.eq_ignore_ascii_case("HotWheels") {
+        .Some("hotwheels.fandom.com")
+    } else if t.eq_ignore_ascii_case("Matchbox") || t.eq_ignore_ascii_case("Match Box") {
+        .Some("matchbox.fandom.com")
+    } else {
+        .None
+    }
+}
+
+pub fn fandom_wiki_url_for_title(host: str, title: str) -> str {
     let bytes = std.bytes.of_str(title.trim())
-    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2 + 48)
-    let prefix = std.bytes.of_str("https://hotwheels.fandom.com/wiki/")
+    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2 + host.len() + 24)
+    let prefix = std.bytes.of_str("https://$host/wiki/")
     for i in 0..prefix.len() {
         out.push_byte(prefix.view_of()[i])
     }
@@ -297,7 +308,7 @@ pub fn hotwheels_wiki_url_for_title(title: str) -> str {
             out.push_byte(hex_digit_upper(b & 0x0Fu8))
         }
     }
-    out.to_str() catch { std.Malformed { .. } => "https://hotwheels.fandom.com/wiki/Hot_Wheels" }
+    out.to_str() catch { std.Malformed { .. } => "https://$host/wiki/" }
 }
 
 pub fn build_hotwheels_search_query(vehicle_mfr: Option<str>, vehicle_model: Option<str>) -> Option<str> {
@@ -324,7 +335,7 @@ pub fn build_hotwheels_search_query(vehicle_mfr: Option<str>, vehicle_model: Opt
     .Some("$mfr $model")
 }
 
-pub fn search_hotwheels_wiki(query: str, limit: u32) -> Vec<WikiSearchItemDto> needs { http.Client } {
+pub fn search_fandom_wiki(host: str, query: str, limit: u32) -> Vec<WikiSearchItemDto> needs { http.Client } {
     let trimmed = query.trim()
     if trimmed.is_empty() {
         return []
@@ -337,7 +348,7 @@ pub fn search_hotwheels_wiki(query: str, limit: u32) -> Vec<WikiSearchItemDto> n
         limit
     }
     let enc = percent_encode_query(trimmed)
-    let url = "https://hotwheels.fandom.com/api.php?action=query&list=search&srnamespace=0&srlimit=${lim}&format=json&srsearch=${enc}"
+    let url = "https://$host/api.php?action=query&list=search&srnamespace=0&srlimit=${lim}&format=json&srsearch=${enc}"
     let req = http.ClientRequest.get(url)
         .with_timeout(http.ClientTimeout {
             connect_ms: 3_000u64,
@@ -372,13 +383,13 @@ pub fn search_hotwheels_wiki(query: str, limit: u32) -> Vec<WikiSearchItemDto> n
         }
         items.push(WikiSearchItemDto {
             title: title.clone(),
-            url: hotwheels_wiki_url_for_title(title),
+            url: fandom_wiki_url_for_title(host, title),
         })
     }
     items
 }
 
-pub fn handle_hotwheels_wiki_search(req: http.Request, req_id: str) -> http.Response needs { http.Client } {
+pub fn handle_fandom_wiki_search(req: http.Request, host: str, req_id: str) -> http.Response needs { http.Client } {
     let qs = decode_query_string(req, req_id) catch {
         resp => return resp,
     }
@@ -386,8 +397,16 @@ pub fn handle_hotwheels_wiki_search(req: http.Request, req_id: str) -> http.Resp
     let .Some(q) = q_opt else {
         return json_error(422, "validation_error", "q query parameter is required", req_id)
     }
-    let items = search_hotwheels_wiki(q, 5u32)
+    let items = search_fandom_wiki(host, q, 5u32)
     http.Response.json(200, WikiSearchResponseDto { query: q, results: items })
+}
+
+pub fn handle_hotwheels_wiki_search(req: http.Request, req_id: str) -> http.Response needs { http.Client } {
+    handle_fandom_wiki_search(req, "hotwheels.fandom.com", req_id)
+}
+
+pub fn handle_matchbox_wiki_search(req: http.Request, req_id: str) -> http.Response needs { http.Client } {
+    handle_fandom_wiki_search(req, "matchbox.fandom.com", req_id)
 }
 
 pub fn handle_ai_status(cfg: AppConfig) -> http.Response {
@@ -555,15 +574,15 @@ pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> ht
     }
 
     let model_clean = clean_opt_text(extract.vehicle_model)
-    let is_hot_wheels = match dm_name {
-        .Some(dm) => dm.eq_ignore_ascii_case("Hot Wheels"),
-        .None => false,
+    let wiki_host_opt: Option<str> = match dm_name {
+        .Some(dm) => fandom_wiki_host_for_brand(dm),
+        .None => .None,
     }
     let wiki_url_opt: Option<str> = .None
     let wiki_title_opt: Option<str> = .None
-    if is_hot_wheels {
+    if wiki_host_opt is .Some(whost) {
         if build_hotwheels_search_query(vm_name, model_clean) is .Some(wq) {
-            let hits = search_hotwheels_wiki(wq, 1u32)
+            let hits = search_fandom_wiki(whost, wq, 1u32)
             if hits.get_view(0) is .Some(first_hit) {
                 wiki_url_opt = .Some(first_hit.url.clone())
                 wiki_title_opt = .Some(first_hit.title.clone())
