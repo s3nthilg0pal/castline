@@ -261,7 +261,21 @@ test "AI vision helpers strip fences, build valid JSON, and handle status endpoi
     let payload = build_openai_vision_payload("qwen2.5vl", "data:image/jpeg;base64,AAAA")
     assert payload.contains("\"model\":\"qwen2.5vl\"")
     assert payload.contains("\"data:image/jpeg;base64,AAAA\"")
-    assert payload.contains("\"response_format\"")
+    assert payload.contains("\"type\":\"json_schema\"")
+    assert payload.contains("\"strict\":true")
+
+    // Resilient parser handles <think>, fences, prose, stringified years, numeric strings, and arrays.
+    let messy = "<think>checking blister card</think>\nHere is the JSON:\n```json\n{\"vehicle_manufacturer\":\"Porsche\",\"vehicle_model\":\"911 GT3 RS\",\"vehicle_generation\":992,\"vehicle_year\":\"2024\",\"release_year\":\"2025\",\"casting_number\":45,\"scale\":\"1:64\",\"notes\":[\"ignored\"],\"colour\":\"null\",\"confidence\":\"high\"}\n```\nDone!"
+    let messy_parsed = parse_ai_car_extract(messy)?
+    assert messy_parsed.vehicle_manufacturer == .Some("Porsche")
+    assert messy_parsed.vehicle_model == .Some("911 GT3 RS")
+    assert messy_parsed.vehicle_generation == .Some("992")
+    assert messy_parsed.vehicle_year == .Some(2024i32)
+    assert messy_parsed.release_year == .Some(2025i32)
+    assert messy_parsed.casting_number == .Some("45")
+    assert messy_parsed.scale == .Some("1:64")
+    assert messy_parsed.notes.is_none()
+    assert messy_parsed.confidence == .Some("high")
 
     let quota_json = r#"{"error":{"message":"You exceeded your current quota","code":"insufficient_quota"}}"#
     assert extract_provider_error_detail(quota_json) == .Some("You exceeded your current quota")

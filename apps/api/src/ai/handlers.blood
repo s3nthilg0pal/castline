@@ -7,7 +7,7 @@ pub const AI_IMAGE_MAX_EDGE: u32 = 1280
 pub const AI_MAX_RESPONSE_BYTES: u64 = 2_097_152
 
 const AI_SYSTEM_PROMPT: str = """
-You are an expert diecast model car cataloguer. Inspect the provided photo of a diecast model car (including any visible packaging, blister card, box, or baseplate text). Return ONLY a single valid JSON object with these exact keys (use null when a value is not visible or uncertain):
+You are an expert diecast model car cataloguer. Inspect the provided photo of a diecast model car (including any visible packaging, blister card, box, or baseplate text). Return ONLY a single valid JSON object matching the required schema (use null when a value is not visible or uncertain):
 - vehicle_manufacturer (string or null, e.g. "Porsche", "Nissan")
 - vehicle_model (string or null, e.g. "911 GT3 RS", "Skyline GT-R")
 - vehicle_generation (string or null, e.g. "992", "BNR34")
@@ -29,6 +29,8 @@ You are an expert diecast model car cataloguer. Inspect the provided photo of a 
 - notes (string or null, brief helpful details seen in the photo)
 - confidence ("high", "medium", or "low")
 """
+
+const AI_CAR_JSON_SCHEMA: str = r#"{"type":"object","additionalProperties":false,"properties":{"vehicle_manufacturer":{"anyOf":[{"type":"string"},{"type":"null"}]},"vehicle_model":{"anyOf":[{"type":"string"},{"type":"null"}]},"vehicle_generation":{"anyOf":[{"type":"string"},{"type":"null"}]},"vehicle_year":{"anyOf":[{"type":"integer"},{"type":"null"}]},"category":{"anyOf":[{"type":"string"},{"type":"null"}]},"colour":{"anyOf":[{"type":"string"},{"type":"null"}]},"livery":{"anyOf":[{"type":"string"},{"type":"null"}]},"country_of_origin":{"anyOf":[{"type":"string"},{"type":"null"}]},"diecast_manufacturer":{"anyOf":[{"type":"string"},{"type":"null"}]},"scale":{"anyOf":[{"type":"string"},{"type":"null"}]},"series":{"anyOf":[{"type":"string"},{"type":"null"}]},"casting_number":{"anyOf":[{"type":"string"},{"type":"null"}]},"product_number":{"anyOf":[{"type":"string"},{"type":"null"}]},"release_year":{"anyOf":[{"type":"integer"},{"type":"null"}]},"edition":{"anyOf":[{"type":"string"},{"type":"null"}]},"variant":{"anyOf":[{"type":"string"},{"type":"null"}]},"material":{"anyOf":[{"type":"string"},{"type":"null"}]},"packaging_type":{"anyOf":[{"type":"string"},{"type":"null"}]},"notes":{"anyOf":[{"type":"string"},{"type":"null"}]},"confidence":{"anyOf":[{"type":"string","enum":["high","medium","low"]},{"type":"null"}]}},"required":["vehicle_manufacturer","vehicle_model","vehicle_generation","vehicle_year","category","colour","livery","country_of_origin","diecast_manufacturer","scale","series","casting_number","product_number","release_year","edition","variant","material","packaging_type","notes","confidence"]}"#
 
 const AI_USER_PROMPT: str = "Identify this diecast model car and extract all visible cataloguing details into the requested JSON object."
 
@@ -54,19 +56,154 @@ pub fn strip_markdown_json_fences(raw: str) -> str {
     }
 }
 
+pub fn extract_json_object(raw: str) -> str {
+    let cur = raw.trim()
+    let think_start: Option<u64> = try {
+        .Some(cur.find("<think>")?)
+    } catch {
+        std.NotFound { .. } => .None,
+    }
+    if think_start is .Some(_) {
+        let think_end: Option<u64> = try {
+            .Some(cur.find("</think>")?)
+        } catch {
+            std.NotFound { .. } => .None,
+        }
+        if think_end is .Some(end_idx) {
+            cur = cur[(end_idx + 8)..cur.len()].trim()
+        }
+    }
+    cur = strip_markdown_json_fences(cur)
+    let open_opt: Option<u64> = try {
+        .Some(cur.find("{")?)
+    } catch {
+        std.NotFound { .. } => .None,
+    }
+    if open_opt is .Some(start_idx) {
+        let close_opt = std.bytes.rfind_byte(std.bytes.of_str(cur).view_of(), '}')
+        if close_opt is .Some(end_idx) && end_idx >= start_idx {
+            return cur[start_idx..(end_idx + 1)].trim()
+        }
+    }
+    cur
+}
+
+fn cursor_to_opt_str(v: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    match v.kind()? {
+        .Str => .Some(v.as_str()?),
+        .Number => {
+            let raw_bytes = v.raw()?
+            let s = std.text.from_utf8_slice(raw_bytes) catch {
+                std.Malformed { .. } => return .None,
+            }
+            .Some(s)
+        },
+        .Bool => .Some(if v.as_bool()? { "true" } else { "false" }),
+        .Null => .None,
+        .Array => .None,
+        .Object => .None,
+    }
+}
+
+fn cursor_to_opt_i32(v: std.json.Cursor) -> Option<i32> fails { std.json.Bad } {
+    match v.kind()? {
+        .Number => {
+            let n_opt: Option<i64> = try {
+                .Some(v.as_i64()?)
+            } catch {
+                std.json.Bad { .. } => .None,
+            }
+            let n = match n_opt {
+                .Some(x) => x,
+                .None => {
+                    let f = v.as_f64()?
+                    f.to_i64()
+                },
+            }
+            if n >= -2_147_483_648i64 && n <= 2_147_483_647i64 { .Some(n.to_i32()) } else { .None }
+        },
+        .Str => {
+            let s = v.as_str()?.trim()
+            if s.is_empty() {
+                return .None
+            }
+            let parsed = std.num.parse_i64(s) catch {
+                std.Malformed { .. } => return .None,
+                std.Overflow { .. } => return .None,
+            }
+            if parsed >= -2_147_483_648i64 && parsed <= 2_147_483_647i64 { .Some(parsed.to_i32()) } else { .None }
+        },
+        .Null => .None,
+        .Bool => .None,
+        .Array => .None,
+        .Object => .None,
+    }
+}
+
+pub fn parse_ai_car_extract(raw: str) -> AiRawCarExtract fails { std.json.Bad } {
+    let json_text = extract_json_object(raw)
+    let owned = std.bytes.of_str(json_text)
+    let c = std.json.Cursor.new(owned.view_of())
+    let out = AiRawCarExtract {}
+    while c.next_field()? is .Some(f) {
+        if f.key_eq("vehicle_manufacturer") {
+            out.vehicle_manufacturer = cursor_to_opt_str(f.value)?
+        } else if f.key_eq("vehicle_model") {
+            out.vehicle_model = cursor_to_opt_str(f.value)?
+        } else if f.key_eq("vehicle_generation") {
+            out.vehicle_generation = cursor_to_opt_str(f.value)?
+        } else if f.key_eq("vehicle_year") {
+            out.vehicle_year = cursor_to_opt_i32(f.value)?
+        } else if f.key_eq("category") {
+            out.category = cursor_to_opt_str(f.value)?
+        } else if f.key_eq("colour") {
+            out.colour = cursor_to_opt_str(f.value)?
+        } else if f.key_eq("livery") {
+            out.livery = cursor_to_opt_str(f.value)?
+        } else if f.key_eq("country_of_origin") {
+            out.country_of_origin = cursor_to_opt_str(f.value)?
+        } else if f.key_eq("diecast_manufacturer") {
+            out.diecast_manufacturer = cursor_to_opt_str(f.value)?
+        } else if f.key_eq("scale") {
+            out.scale = cursor_to_opt_str(f.value)?
+        } else if f.key_eq("series") {
+            out.series = cursor_to_opt_str(f.value)?
+        } else if f.key_eq("casting_number") {
+            out.casting_number = cursor_to_opt_str(f.value)?
+        } else if f.key_eq("product_number") {
+            out.product_number = cursor_to_opt_str(f.value)?
+        } else if f.key_eq("release_year") {
+            out.release_year = cursor_to_opt_i32(f.value)?
+        } else if f.key_eq("edition") {
+            out.edition = cursor_to_opt_str(f.value)?
+        } else if f.key_eq("variant") {
+            out.variant = cursor_to_opt_str(f.value)?
+        } else if f.key_eq("material") {
+            out.material = cursor_to_opt_str(f.value)?
+        } else if f.key_eq("packaging_type") {
+            out.packaging_type = cursor_to_opt_str(f.value)?
+        } else if f.key_eq("notes") {
+            out.notes = cursor_to_opt_str(f.value)?
+        } else if f.key_eq("confidence") {
+            out.confidence = cursor_to_opt_str(f.value)?
+        }
+    }
+    out
+}
+
 pub fn build_openai_vision_payload(model: str, data_uri: str) -> str {
     let enc_model = std.json.encode(model)
     let enc_sys = std.json.encode(AI_SYSTEM_PROMPT)
     let enc_user = std.json.encode(AI_USER_PROMPT)
     let enc_uri = std.json.encode(data_uri)
-    "{\"model\":$enc_model,\"temperature\":0.1,\"response_format\":{\"type\":\"json_object\"},\"messages\":[{\"role\":\"system\",\"content\":$enc_sys},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":$enc_user},{\"type\":\"image_url\",\"image_url\":{\"url\":$enc_uri}}]}]}"
+    "{\"model\":$enc_model,\"temperature\":0.1,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"castline_car_metadata\",\"strict\":true,\"schema\":$AI_CAR_JSON_SCHEMA}},\"messages\":[{\"role\":\"system\",\"content\":$enc_sys},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":$enc_user},{\"type\":\"image_url\",\"image_url\":{\"url\":$enc_uri}}]}]}"
 }
 
 fn clean_opt_text(val: Option<str>) -> Option<str> {
     match val {
         .Some(s) => {
             let t = s.trim()
-            if t.is_empty() { .None } else { .Some(t) }
+            if t.is_empty() || t.eq_ignore_ascii_case("null") { .None } else { .Some(t) }
         },
         .None => .None,
     }
@@ -211,9 +348,8 @@ pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> ht
         return json_error(502, "ai_bad_response", "AI provider returned empty message content", req_id)
     }
 
-    let json_text = strip_markdown_json_fences(raw_content)
-    let extract = std.json.decode<AiRawCarExtract>(json_text) catch {
-        std.json.Bad { .. } => return json_error(502, "ai_bad_response", "AI model did not return valid car metadata JSON", req_id),
+    let extract = parse_ai_car_extract(raw_content) catch {
+        err => return json_error(502, "ai_bad_response", "AI model did not return valid car metadata JSON: ${err.format()}", req_id),
     }
 
     let vm_name = clean_opt_text(extract.vehicle_manufacturer)
