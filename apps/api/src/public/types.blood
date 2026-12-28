@@ -1,0 +1,233 @@
+namespace castline_api
+
+// Strictly sanitized read-only DTOs for the public Guest Portal (/api/public/*).
+// NEVER expose purchase prices, purchase dates, sellers, notes, conditions,
+// custom attributes, archived items, or non-owned items.
+
+@derive(sql.Row, std.Json, std.Eq, std.Show)
+pub struct PublicFacetDto {
+    pub id: str,
+    pub name: str,
+    pub car_count: i64,
+}
+
+@derive(sql.Row, std.Json, std.Eq, std.Show)
+pub struct PublicEditionFacetDto {
+    pub id: str,
+    pub name: str,
+    pub color: Option<str>,
+    pub car_count: i64,
+}
+
+@derive(sql.Row)
+pub struct PublicSummaryCountsRow {
+    pub total_entries: i64,
+    pub total_quantity: i64,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PublicSummaryResponseDto {
+    pub portal_title: str,
+    pub total_entries: i64,
+    pub total_quantity: i64,
+    pub diecast_manufacturers: Vec<PublicFacetDto>,
+    pub vehicle_manufacturers: Vec<PublicFacetDto>,
+    pub scales: Vec<PublicFacetDto>,
+    pub editions: Vec<PublicEditionFacetDto>,
+}
+
+@derive(sql.Row)
+pub struct PublicCarSummaryRow {
+    pub id: str,
+    pub vehicle_model: str,
+    pub vehicle_manufacturer_name: Option<str>,
+    pub vehicle_year: Option<i32>,
+    pub colour: Option<str>,
+    pub diecast_manufacturer_name: str,
+    pub scale_label: Option<str>,
+    pub series_name: Option<str>,
+    pub edition_name: Option<str>,
+    pub edition_color: Option<str>,
+    pub release_year: Option<i32>,
+    pub quantity: i32,
+    pub location_id: Option<str>,
+    pub location_name: Option<str>,
+    pub is_favourite: bool,
+    pub primary_image_id: Option<str>,
+    pub image_count: i64,
+}
+
+@derive(sql.Row, std.Json, std.Eq, std.Show)
+pub struct PublicTagDto {
+    pub id: str,
+    pub name: str,
+    pub color: Option<str>,
+}
+
+@derive(sql.Row)
+pub struct PublicLookupRow {
+    pub id: str,
+    pub short_code: Option<str>,
+    pub label: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PublicLookupDto {
+    pub kind: str,
+    pub id: str,
+    pub short_code: Option<str>,
+    pub label: str,
+    pub url_path: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PublicCarSummaryDto {
+    pub id: str,
+    pub vehicle_model: str,
+    pub vehicle_manufacturer_name: Option<str>,
+    pub vehicle_year: Option<i32>,
+    pub colour: Option<str>,
+    pub diecast_manufacturer_name: str,
+    pub scale_label: Option<str>,
+    pub series_name: Option<str>,
+    pub edition_name: Option<str>,
+    pub edition_color: Option<str>,
+    pub release_year: Option<i32>,
+    pub quantity: i32,
+    pub location_id: Option<str>,
+    pub location_name: Option<str>,
+    pub is_favourite: bool,
+    pub primary_thumb_url: Option<str>,
+    pub image_count: i64,
+    pub tags: Vec<PublicTagDto>,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PublicCarListResponseDto {
+    pub items: Vec<PublicCarSummaryDto>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+    pub has_more: bool,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PublicImageDto {
+    pub id: str,
+    pub thumb_url: str,
+    pub original_url: str,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub is_primary: bool,
+}
+
+@derive(sql.Row)
+pub struct PublicCarDetailRow {
+    pub id: str,
+    pub vehicle_model: str,
+    pub vehicle_manufacturer_name: Option<str>,
+    pub vehicle_generation: Option<str>,
+    pub vehicle_year: Option<i32>,
+    pub category_name: Option<str>,
+    pub colour: Option<str>,
+    pub livery: Option<str>,
+    pub country_of_origin: Option<str>,
+    pub diecast_manufacturer_name: str,
+    pub scale_label: Option<str>,
+    pub series_name: Option<str>,
+    pub casting_number: Option<str>,
+    pub product_number: Option<str>,
+    pub release_year: Option<i32>,
+    pub edition_name: Option<str>,
+    pub edition_color: Option<str>,
+    pub variant: Option<str>,
+    pub material: Option<str>,
+    pub production_quantity: Option<i32>,
+    pub production_number: Option<i32>,
+    pub packaging_type: Option<str>,
+    pub quantity: i32,
+    pub location_id: Option<str>,
+    pub location_name: Option<str>,
+    pub reference_links: str,
+    pub is_favourite: bool,
+    pub short_code: Option<str>,
+    pub diecast_manufacturer_id: str,
+    pub vehicle_manufacturer_id: Option<str>,
+    pub series_id: Option<str>,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PublicCarDetailDto {
+    pub id: str,
+    pub vehicle_model: str,
+    pub vehicle_manufacturer_name: Option<str>,
+    pub vehicle_generation: Option<str>,
+    pub vehicle_year: Option<i32>,
+    pub category_name: Option<str>,
+    pub colour: Option<str>,
+    pub livery: Option<str>,
+    pub country_of_origin: Option<str>,
+    pub diecast_manufacturer_name: str,
+    pub scale_label: Option<str>,
+    pub series_name: Option<str>,
+    pub casting_number: Option<str>,
+    pub product_number: Option<str>,
+    pub release_year: Option<i32>,
+    pub edition_name: Option<str>,
+    pub edition_color: Option<str>,
+    pub variant: Option<str>,
+    pub material: Option<str>,
+    pub production_quantity: Option<i32>,
+    pub production_number: Option<i32>,
+    pub packaging_type: Option<str>,
+    pub quantity: i32,
+    pub location_id: Option<str>,
+    pub location_name: Option<str>,
+    pub reference_links: str,
+    pub is_favourite: bool,
+    pub short_code: Option<str>,
+    pub tags: Vec<PublicTagDto>,
+    pub images: Vec<PublicImageDto>,
+    pub related: Vec<PublicCarSummaryDto>,
+}
+
+@derive(sql.Row)
+pub struct PublicLocationSummaryRow {
+    pub id: str,
+    pub parent_id: Option<str>,
+    pub name: str,
+    pub location_type: str,
+    pub description: Option<str>,
+    pub short_code: Option<str>,
+    pub direct_car_count: i64,
+    pub total_car_count: i64,
+    pub primary_image_id: Option<str>,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PublicLocationSummaryDto {
+    pub id: str,
+    pub parent_id: Option<str>,
+    pub name: str,
+    pub location_type: str,
+    pub description: Option<str>,
+    pub short_code: Option<str>,
+    pub direct_car_count: i64,
+    pub total_car_count: i64,
+    pub primary_thumb_url: Option<str>,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PublicLocationDetailDto {
+    pub id: str,
+    pub parent_id: Option<str>,
+    pub name: str,
+    pub location_type: str,
+    pub description: Option<str>,
+    pub short_code: Option<str>,
+    pub direct_car_count: i64,
+    pub total_car_count: i64,
+    pub ancestors: Vec<LocationAncestorDto>,
+    pub children: Vec<PublicLocationSummaryDto>,
+    pub images: Vec<PublicImageDto>,
+}

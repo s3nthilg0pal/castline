@@ -120,6 +120,7 @@ pub struct SettingsDto {
     pub defaultCurrency: str,
     pub collectionView: str,
     pub galleryDensity: str,
+    pub guestPortalUrl: str,
 }
 
 @derive(std.Json)
@@ -127,4 +128,5 @@ pub struct UpdateSettingsReq {
     pub defaultCurrency: Option<str> = .None,
     pub collectionView: Option<str> = .None,
     pub galleryDensity: Option<str> = .None,
+    pub guestPortalUrl: Option<str> = .None,
 }

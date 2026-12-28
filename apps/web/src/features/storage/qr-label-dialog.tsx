@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import QRCode from 'qrcode';
 import { Printer } from '@phosphor-icons/react';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { settingsQueryOptions } from '@/lib/query-options';
 import {
   Dialog,
   DialogContent,
@@ -29,7 +32,11 @@ export function QrLabelDialog({
   urlPath,
 }: QrLabelDialogProps) {
   const [svgDataUrl, setSvgDataUrl] = useState<string | null>(null);
-  const fullUrl = typeof window !== 'undefined' ? `${window.location.origin}${urlPath}` : urlPath;
+  const settings = useQuery(settingsQueryOptions());
+  const guestBase = (settings.data?.guestPortalUrl ?? '').trim().replace(/\/+$/, '');
+  const isGuestTarget = Boolean(guestBase);
+  const origin = guestBase || (typeof window !== 'undefined' ? window.location.origin : '');
+  const fullUrl = `${origin}${urlPath}`;
 
   useEffect(() => {
     if (!open) return;
@@ -58,11 +65,21 @@ export function QrLabelDialog({
         <DialogHeader>
           <DialogTitle>Printable QR Label</DialogTitle>
           <DialogDescription>
-            Contains only the stable Castline URL — no sensitive metadata.
+            {isGuestTarget
+              ? 'Links directly to your public read-only Guest Portal — no private metadata.'
+              : 'Contains only the stable Castline URL. Set a Guest Portal URL in Settings to share publicly.'}
           </DialogDescription>
         </DialogHeader>
 
         <div className="qr-print-area flex flex-col items-center gap-3 rounded-lg border border-border bg-white p-5 text-center text-zinc-900">
+          {isGuestTarget && (
+            <Badge
+              variant="outline"
+              className="border-blue-200 bg-blue-50 text-[#0057b8] text-[10px]"
+            >
+              Guest Portal QR
+            </Badge>
+          )}
           {svgDataUrl ? (
             <img src={svgDataUrl} alt={`QR code for ${title}`} className="h-[196px] w-[196px]" />
           ) : (
@@ -79,7 +96,7 @@ export function QrLabelDialog({
               </p>
             )}
           </div>
-          <p className="max-w-full truncate font-mono text-[10px] text-zinc-400">{urlPath}</p>
+          <p className="max-w-full truncate font-mono text-[10px] text-zinc-400">{fullUrl}</p>
         </div>
 
         <DialogFooter>

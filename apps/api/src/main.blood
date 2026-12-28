@@ -106,10 +106,28 @@ pub fn endpoints(max_upload_bytes: u64) -> Vec<http.Endpoint> {
         http.Endpoint { method: .Post, path: "/api/cars/identify", summary: "Identify diecast car details from photo", status: 200, max_body: .Some(max_upload_bytes + 1_048_576u64) },
         http.Endpoint { method: .Get, path: "/api/wiki/hotwheels", summary: "Search Hot Wheels Fandom Wiki pages", status: 200 },
         http.Endpoint { method: .Get, path: "/api/wiki/matchbox", summary: "Search Matchbox Fandom Wiki pages", status: 200 },
+
+        // Public read-only Guest Portal endpoints (rate-limited, sanitized, no auth)
+        http.Endpoint { method: .Get, path: "/api/public/summary", summary: "Public guest portal counts and facets", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/public/cars", summary: "List owned cars for guest portal", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/public/cars/{id}", summary: "Public car detail for guest portal", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/public/locations", summary: "Public storage hierarchy for guest portal", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/public/locations/{id}", summary: "Public storage location detail", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/public/lookup/{code}", summary: "Public short-code or UUID lookup", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/public/media/cars/{imageId}/original", summary: "Serve public original car photo", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/public/media/cars/{imageId}/thumb", summary: "Serve public thumbnail car photo", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/public/media/locations/{imageId}/original", summary: "Serve public original location photo", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/public/media/locations/{imageId}/thumb", summary: "Serve public thumbnail location photo", status: 200 },
+        http.Endpoint { method: .Options, path: "/api/public/summary", summary: "CORS preflight", status: 204 },
+        http.Endpoint { method: .Options, path: "/api/public/cars", summary: "CORS preflight", status: 204 },
+        http.Endpoint { method: .Options, path: "/api/public/cars/{id}", summary: "CORS preflight", status: 204 },
+        http.Endpoint { method: .Options, path: "/api/public/locations", summary: "CORS preflight", status: 204 },
+        http.Endpoint { method: .Options, path: "/api/public/locations/{id}", summary: "CORS preflight", status: 204 },
+        http.Endpoint { method: .Options, path: "/api/public/lookup/{code}", summary: "CORS preflight", status: 204 },
     ]
 }
 
-pub layer CastlineApp(cfg: AppConfig): http.App needs { sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client } {
+pub layer CastlineApp(cfg: AppConfig, limiter: std.sync.Shared<std.sync.Mutex<RateLimiterState>>): http.App needs { sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let rts = endpoints(cfg.max_upload_bytes)
         for i in 0..rts.len() {
@@ -127,6 +145,42 @@ pub layer CastlineApp(cfg: AppConfig): http.App needs { sql.Db, std.sys.Fs, std.
         let route_id = req.route_id()
         let ans = if route_id == 0u32 {
             handle_health(req_id)
+        } else if route_id >= 81u32 && route_id <= 96u32 {
+            if !cfg.public_portal_enabled {
+                json_error(404, "not_found", "public portal is disabled", req_id)
+            } else if route_id >= 91u32 {
+                apply_public_headers(move http.Response.no_content(), req, cfg, .None, "public, max-age=86400")
+            } else {
+                let is_media = route_id >= 87u32 && route_id <= 90u32
+                let limit = if is_media { cfg.public_media_rate_limit_per_min } else { cfg.public_rate_limit_per_min }
+                let ip = extract_client_ip(req)
+                let bucket_key = if is_media { "media:$ip" } else { "api:$ip" }
+                let decision = check_rate_limit(limiter, bucket_key, limit, start_ns)
+                let cache_hdr = if is_media {
+                    "public, max-age=86400, immutable"
+                } else {
+                    "public, max-age=30"
+                }
+                if !decision.allowed {
+                    let limited = json_error(429, "rate_limited", "Too many requests — please try again in ${decision.retry_after_s}s.", req_id)
+                    apply_public_headers(move limited, req, cfg, .Some(decision), "no-store")
+                } else {
+                    let resp = match route_id {
+                        81u32 => handle_public_summary(req_id),
+                        82u32 => handle_public_list_cars(req, req_id),
+                        83u32 => handle_public_get_car(req, req_id),
+                        84u32 => handle_public_list_locations(req_id),
+                        85u32 => handle_public_get_location(req, req_id),
+                        86u32 => handle_public_lookup(req, req_id),
+                        87u32 => handle_public_car_media(req, cfg, req_id, false),
+                        88u32 => handle_public_car_media(req, cfg, req_id, true),
+                        89u32 => handle_public_location_media(req, cfg, req_id, false),
+                        90u32 => handle_public_location_media(req, cfg, req_id, true),
+                        _ => json_error(404, "not_found", "route not found", req_id),
+                    }
+                    apply_public_headers(move resp, req, cfg, .Some(decision), cache_hdr)
+                }
+            }
         } else {
             let auth_user = authenticate(req, cfg) catch {
                 err => {
@@ -253,9 +307,11 @@ pub fn main() -> u8 {
                         allow_http: cfg.ai_base_url.starts_with("http://"),
                         allow_private_ips: cfg.ai_allow_private_urls || cfg.ai_base_url.starts_with("http://"),
                     }
+                    let limiter = new_rate_limiter()
+                    defer release_rate_limiter(move limiter)
                     provide { http.DnsLookup, http.ClientFetch(fetch_cfg) } {
-                        provide { CastlineApp(cfg) } {
-                            std.sys.Stdio.eprintln("{\"event\":\"startup\",\"service\":\"castline-api\",\"port\":${cfg.port},\"data_dir\":\"${cfg.data_dir}\",\"auth_required\":${cfg.require_auth},\"ai_enabled\":${!cfg.ai_base_url.is_empty()}}")
+                        provide { CastlineApp(cfg, limiter) } {
+                            std.sys.Stdio.eprintln("{\"event\":\"startup\",\"service\":\"castline-api\",\"port\":${cfg.port},\"data_dir\":\"${cfg.data_dir}\",\"auth_required\":${cfg.require_auth},\"ai_enabled\":${!cfg.ai_base_url.is_empty()},\"public_portal\":${cfg.public_portal_enabled}}")
                             http.serve_on_signals(listener, signals, opts, { _ => .Continue })?
                             std.sys.Stdio.eprintln("{\"event\":\"shutdown\",\"service\":\"castline-api\",\"status\":\"clean\"}")
                         }

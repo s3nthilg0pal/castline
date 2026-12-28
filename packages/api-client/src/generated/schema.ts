@@ -1407,6 +1407,7 @@ export interface components {
             collectionView: "gallery" | "list" | "table" | "grouped";
             /** @enum {string} */
             galleryDensity: "compact" | "comfortable" | "large";
+            guestPortalUrl: string;
         };
         UpdateSettingsRequest: {
             defaultCurrency?: string | null;
@@ -1414,6 +1415,7 @@ export interface components {
             collectionView?: "gallery" | "list" | "table" | "grouped" | null;
             /** @enum {string|null} */
             galleryDensity?: "compact" | "comfortable" | "large" | null;
+            guestPortalUrl?: string | null;
         };
         /** @enum {string} */
         CustomAttributeType: "text" | "number" | "boolean" | "date" | "single_select" | "multi_select";

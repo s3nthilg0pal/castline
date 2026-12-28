@@ -41,6 +41,7 @@ WORKDIR /src
 COPY pnpm-workspace.yaml package.json pnpm-lock.yaml tsconfig.base.json vite.config.ts ./
 COPY contracts ./contracts
 COPY packages/api-client ./packages/api-client
+COPY apps/guest/package.json ./apps/guest/package.json
 COPY apps/web ./apps/web
 
 RUN pnpm install --frozen-lockfile \

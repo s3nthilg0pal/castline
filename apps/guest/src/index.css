@@ -1,0 +1,72 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-brand-track: var(--brand-track);
+  --color-brand-flame: var(--brand-flame);
+  --color-brand-gold: var(--brand-gold);
+  --font-sans:
+    ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif;
+}
+
+:root {
+  --background: #f6f8fc;
+  --foreground: #0b1324;
+  --card: #ffffff;
+  --card-foreground: #0b1324;
+  --primary: #0057b8;
+  --primary-foreground: #ffffff;
+  --muted: #edf2f8;
+  --muted-foreground: #475569;
+  --accent: #e6f0fd;
+  --accent-foreground: #004494;
+  --border: #d8e2f0;
+  --input: #c9d6e8;
+  --brand-track: #ff5a00;
+  --brand-flame: #e8262b;
+  --brand-gold: #ffb700;
+}
+
+.dark {
+  --background: #0a0f1c;
+  --foreground: #f4f7fc;
+  --card: #11192b;
+  --card-foreground: #f4f7fc;
+  --primary: #196ee0;
+  --primary-foreground: #ffffff;
+  --muted: #162136;
+  --muted-foreground: #94a3b8;
+  --accent: #172542;
+  --accent-foreground: #93c5fd;
+  --border: #22304c;
+  --input: #2a3b5c;
+  --brand-track: #ff620a;
+  --brand-flame: #ef3340;
+  --brand-gold: #ffc21a;
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+  html {
+    font-family: var(--font-sans);
+  }
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+  }
+}

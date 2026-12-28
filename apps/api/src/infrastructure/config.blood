@@ -16,6 +16,10 @@ pub struct AppConfig {
     pub ai_model: str,
     pub ai_timeout_ms: u64,
     pub ai_allow_private_urls: bool,
+    pub public_portal_enabled: bool,
+    pub public_cors_origin: str,
+    pub public_rate_limit_per_min: u32,
+    pub public_media_rate_limit_per_min: u32,
 }
 
 fn trim_trailing_slashes(s: str) -> str {
@@ -76,6 +80,21 @@ pub fn load_config() -> AppConfig needs { std.sys.Env } {
         .None => ai_base_url.starts_with("http://"),
     }
 
+    let pub_enabled_env = std.sys.Env.var("PUBLIC_PORTAL_ENABLED") ?? "false"
+    let public_portal_enabled = pub_enabled_env == "true" || pub_enabled_env == "1"
+    let pub_cors_raw = (std.sys.Env.var("PUBLIC_CORS_ORIGIN") ?? "*").trim()
+    let public_cors_origin = if pub_cors_raw.is_empty() { "*" } else { pub_cors_raw }
+    let rl_raw = std.num.parse_u64(std.sys.Env.var("PUBLIC_RATE_LIMIT_PER_MIN") ?? "120") catch {
+        std.Malformed { .. } => 120u64,
+        std.Overflow { .. } => 120u64,
+    }
+    let rl_clamped = if rl_raw < 10u64 { 10u64 } else if rl_raw > 6000u64 { 6000u64 } else { rl_raw }
+    let mrl_raw = std.num.parse_u64(std.sys.Env.var("PUBLIC_MEDIA_RATE_LIMIT_PER_MIN") ?? "300") catch {
+        std.Malformed { .. } => 300u64,
+        std.Overflow { .. } => 300u64,
+    }
+    let mrl_clamped = if mrl_raw < 20u64 { 20u64 } else if mrl_raw > 12000u64 { 12000u64 } else { mrl_raw }
+
     AppConfig {
         host_addr: host_addr,
         port: port,
@@ -90,5 +109,9 @@ pub fn load_config() -> AppConfig needs { std.sys.Env } {
         ai_model: ai_model,
         ai_timeout_ms: ai_timeout_ms,
         ai_allow_private_urls: ai_allow_private_urls,
+        public_portal_enabled: public_portal_enabled,
+        public_cors_origin: public_cors_origin,
+        public_rate_limit_per_min: rl_clamped.to_u32(),
+        public_media_rate_limit_per_min: mrl_clamped.to_u32(),
     }
 }

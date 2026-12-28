@@ -1266,7 +1266,7 @@ components:
 
     SettingsResponse:
       type: object
-      required: [defaultCurrency, collectionView, galleryDensity]
+      required: [defaultCurrency, collectionView, galleryDensity, guestPortalUrl]
       properties:
         defaultCurrency:
           type: string
@@ -1276,6 +1276,8 @@ components:
         galleryDensity:
           type: string
           enum: [compact, comfortable, large]
+        guestPortalUrl:
+          type: string
 
     UpdateSettingsRequest:
       type: object
@@ -1290,6 +1292,9 @@ components:
         galleryDensity:
           type: string
           enum: [compact, comfortable, large]
+          nullable: true
+        guestPortalUrl:
+          type: string
           nullable: true
 
     CustomAttributeType:

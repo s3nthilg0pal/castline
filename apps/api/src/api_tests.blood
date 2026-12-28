@@ -143,7 +143,13 @@ test "loopback HTTP enforces auth proxy header and validates bad UUIDs" {
         ai_model: "gpt-4.1-mini",
         ai_timeout_ms: 45_000u64,
         ai_allow_private_urls: false,
+        public_portal_enabled: false,
+        public_cors_origin: "*",
+        public_rate_limit_per_min: 120u32,
+        public_media_rate_limit_per_min: 300u32,
     }
+    let lim_c = new_rate_limiter()
+    defer release_rate_limiter(move lim_c)
     provide {
         std.sys.Clock.Fixed,
         std.sys.Random.Fixed,
@@ -151,7 +157,7 @@ test "loopback HTTP enforces auth proxy header and validates bad UUIDs" {
         std.sys.Stdio.Capture,
         sql.Recorder(.Postgres),
         http.Client.Stub(http.ClientStubConfig.empty()),
-        CastlineApp(cfg),
+        CastlineApp(cfg, lim_c),
     } {
         let unauth = http.call(.Get, "/api/me")
         assert unauth.status == 401
@@ -295,7 +301,13 @@ test "AI vision helpers strip fences, build valid JSON, and handle status endpoi
         ai_model: "gpt-4.1-mini",
         ai_timeout_ms: 45_000u64,
         ai_allow_private_urls: false,
+        public_portal_enabled: false,
+        public_cors_origin: "*",
+        public_rate_limit_per_min: 120u32,
+        public_media_rate_limit_per_min: 300u32,
     }
+    let lim_d = new_rate_limiter()
+    defer release_rate_limiter(move lim_d)
     provide {
         std.sys.Clock.Fixed,
         std.sys.Random.Fixed,
@@ -303,7 +315,7 @@ test "AI vision helpers strip fences, build valid JSON, and handle status endpoi
         std.sys.Stdio.Capture,
         sql.Recorder(.Postgres),
         http.Client.Stub(http.ClientStubConfig.empty()),
-        CastlineApp(disabled_cfg),
+        CastlineApp(disabled_cfg, lim_d),
     } {
         let st = http.call(.Get, "/api/ai/status", "Remote-User: senthil\r\nX-Proxy-Secret: tok\r\n")
         assert st.status == 200
@@ -331,7 +343,13 @@ test "AI vision helpers strip fences, build valid JSON, and handle status endpoi
         ai_model: "gpt-4.1-mini",
         ai_timeout_ms: 45_000u64,
         ai_allow_private_urls: false,
+        public_portal_enabled: false,
+        public_cors_origin: "*",
+        public_rate_limit_per_min: 120u32,
+        public_media_rate_limit_per_min: 300u32,
     }
+    let lim_e = new_rate_limiter()
+    defer release_rate_limiter(move lim_e)
     provide {
         std.sys.Clock.Fixed,
         std.sys.Random.Fixed,
@@ -339,7 +357,7 @@ test "AI vision helpers strip fences, build valid JSON, and handle status endpoi
         std.sys.Stdio.Capture,
         sql.Recorder(.Postgres),
         http.Client.Stub(http.ClientStubConfig.empty()),
-        CastlineApp(enabled_cfg),
+        CastlineApp(enabled_cfg, lim_e),
     } {
         let st = http.call(.Get, "/api/ai/status", "Remote-User: senthil\r\nX-Proxy-Secret: tok\r\n")
         assert st.status == 200
@@ -380,6 +398,10 @@ test "Hot Wheels and Matchbox wiki helpers encode URLs, detect brands, and serve
         ai_model: "gemma3:4b",
         ai_timeout_ms: 45_000u64,
         ai_allow_private_urls: false,
+        public_portal_enabled: false,
+        public_cors_origin: "*",
+        public_rate_limit_per_min: 120u32,
+        public_media_rate_limit_per_min: 300u32,
     }
     let hw_body = r#"{"query":{"search":[{"title":"Porsche 911 GT3 RS (2016)"},{"title":"2022 Porsche 911 GT3 RS"}]}}"#
     let mb_body = r#"{"query":{"search":[{"title":"Porsche 911 Turbo"}]}}"#
@@ -396,6 +418,8 @@ test "Hot Wheels and Matchbox wiki helpers encode URLs, detect brands, and serve
             200u16,
             mb_body,
         ))
+    let lim_w = new_rate_limiter()
+    defer release_rate_limiter(move lim_w)
     provide {
         std.sys.Clock.Fixed,
         std.sys.Random.Fixed,
@@ -403,7 +427,7 @@ test "Hot Wheels and Matchbox wiki helpers encode URLs, detect brands, and serve
         std.sys.Stdio.Capture,
         sql.Recorder(.Postgres),
         http.Client.Stub(stub),
-        CastlineApp(cfg),
+        CastlineApp(cfg, lim_w),
     } {
         let st = http.call(.Get, "/api/wiki/hotwheels?q=Porsche+911", "Remote-User: senthil\r\nX-Proxy-Secret: tok\r\n")
         assert st.status == 200
@@ -428,5 +452,54 @@ test "Hot Wheels and Matchbox wiki helpers encode URLs, detect brands, and serve
         assert resp_mb.query == "Porsche 911"
         assert resp_mb.results.len() == 1
         assert resp_mb.results[0].url == "https://matchbox.fandom.com/wiki/Porsche_911_Turbo"
+    }
+}
+
+test "public rate limiter enforces 60s window and disabled portal returns 404" {
+    let lim = new_rate_limiter()
+    defer release_rate_limiter(move lim)
+    let t0 = 1_000_000_000_000u64
+    let d1 = check_rate_limit(lim, "api:203.0.113.5", 2u32, t0)
+    assert d1.allowed && d1.remaining == 1u32
+    let d2 = check_rate_limit(lim, "api:203.0.113.5", 2u32, t0 + 1_000_000_000u64)
+    assert d2.allowed && d2.remaining == 0u32
+    let d3 = check_rate_limit(lim, "api:203.0.113.5", 2u32, t0 + 2_000_000_000u64)
+    assert !d3.allowed && d3.retry_after_s > 0u64
+    // After 60s window resets, requests are allowed again.
+    let d4 = check_rate_limit(lim, "api:203.0.113.5", 2u32, t0 + 61_000_000_000u64)
+    assert d4.allowed && d4.remaining == 1u32
+
+    let cfg = AppConfig {
+        host_addr: http.LOOPBACK,
+        port: 0u16,
+        database_url: "",
+        data_dir: "/data",
+        max_upload_bytes: 1_048_576u64,
+        auth_user_header: "Remote-User",
+        auth_proxy_secret: "tok",
+        require_auth: true,
+        ai_base_url: "",
+        ai_api_key: "",
+        ai_model: "gemma3:4b",
+        ai_timeout_ms: 45_000u64,
+        ai_allow_private_urls: false,
+        public_portal_enabled: false,
+        public_cors_origin: "*",
+        public_rate_limit_per_min: 120u32,
+        public_media_rate_limit_per_min: 300u32,
+    }
+    let lim_p = new_rate_limiter()
+    defer release_rate_limiter(move lim_p)
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        sql.Recorder(.Postgres),
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        CastlineApp(cfg, lim_p),
+    } {
+        let st = http.call(.Get, "/api/public/summary", "")
+        assert st.status == 404
     }
 }

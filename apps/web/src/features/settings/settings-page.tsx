@@ -1,7 +1,10 @@
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Monitor, Moon, Sun } from '@phosphor-icons/react';
+import { ArrowSquareOut, Monitor, Moon, Sun } from '@phosphor-icons/react';
 import { toast } from 'sonner';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
   Select,
@@ -30,6 +33,11 @@ export function SettingsPage() {
   const me = useQuery(meQueryOptions());
   const health = useQuery(healthQueryOptions());
   const aiStatus = useQuery(aiStatusQueryOptions());
+  const [guestUrl, setGuestUrl] = useState('');
+
+  useEffect(() => {
+    setGuestUrl(settings.data?.guestPortalUrl ?? '');
+  }, [settings.data?.guestPortalUrl]);
 
   const updateSettings = useMutation({
     mutationFn: api.settings.update,
@@ -170,6 +178,48 @@ export function SettingsPage() {
               </ToggleGroupItem>
             </ToggleGroup>
           </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Guest Portal & QR Sharing</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="guest-portal-url">Guest Portal Base URL</Label>
+            <p className="text-xs text-muted-foreground">
+              Public read-only URL (e.g. your Azure Static Web App) that printable QR labels link
+              to. Leave empty to link to this private app instead.
+            </p>
+            <div className="flex flex-col gap-2 pt-1 sm:flex-row">
+              <Input
+                id="guest-portal-url"
+                type="url"
+                placeholder="https://castline-guest.azurestaticapps.net"
+                value={guestUrl}
+                onChange={(e) => setGuestUrl(e.target.value)}
+              />
+              <Button
+                type="button"
+                disabled={updateSettings.isPending}
+                onClick={() => updateSettings.mutate({ guestPortalUrl: guestUrl.trim() })}
+              >
+                Save URL
+              </Button>
+            </div>
+          </div>
+          {settings.data?.guestPortalUrl && (
+            <a
+              href={settings.data.guestPortalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-primary underline underline-offset-4 hover:text-primary/80"
+            >
+              <ArrowSquareOut size={13} />
+              Open Guest Portal ({settings.data.guestPortalUrl})
+            </a>
+          )}
         </CardContent>
       </Card>
 

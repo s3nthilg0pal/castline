@@ -29,7 +29,11 @@ export default defineConfig({
     ],
   },
   test: {
-    include: ['packages/*/src/**/*.test.ts', 'apps/web/src/**/*.test.{ts,tsx}'],
+    include: [
+      'packages/*/src/**/*.test.ts',
+      'apps/web/src/**/*.test.{ts,tsx}',
+      'apps/guest/src/**/*.test.{ts,tsx}',
+    ],
     passWithNoTests: true,
   },
   run: {

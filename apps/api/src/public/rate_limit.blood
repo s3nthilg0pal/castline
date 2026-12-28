@@ -1,0 +1,196 @@
+namespace castline_api
+
+// Thread-safe fixed-window per-IP rate limiter and CORS header helpers for /api/public/*.
+
+pub struct RateBucket {
+    pub window_start_s: u64,
+    pub count: u32,
+}
+
+pub struct RateLimiterState {
+    pub buckets: Vec<(str, RateBucket)>,
+}
+
+pub struct RateDecision {
+    pub allowed: bool,
+    pub limit: u32,
+    pub remaining: u32,
+    pub retry_after_s: u64,
+}
+
+pub fn new_rate_limiter() -> std.sync.Shared<std.sync.Mutex<RateLimiterState>> {
+    std.sync.Shared.new_mutex(RateLimiterState { buckets: [] })
+}
+
+pub fn release_rate_limiter(move s: std.sync.Shared<std.sync.Mutex<RateLimiterState>>) {
+    std.sync.Shared.release_mutex(move s)
+}
+
+pub fn extract_client_ip(req: http.Request) -> str {
+    if req.header("CF-Connecting-IP") is .Some(cf) {
+        let t = cf.trim()
+        if !t.is_empty() {
+            return t.clone()
+        }
+    }
+    if req.header("X-Forwarded-For") is .Some(xff) {
+        let t = xff.trim()
+        if !t.is_empty() {
+            let comma: Option<u64> = try {
+                .Some(t.find(",")?)
+            } catch {
+                std.NotFound { .. } => .None,
+            }
+            let first = match comma {
+                .Some(idx) => t[0..idx].trim(),
+                .None => t,
+            }
+            if !first.is_empty() {
+                return first.clone()
+            }
+        }
+    }
+    if req.header("X-Real-IP") is .Some(rip) {
+        let t = rip.trim()
+        if !t.is_empty() {
+            return t.clone()
+        }
+    }
+    "unknown"
+}
+
+pub fn check_rate_limit(
+    state: view std.sync.Shared<std.sync.Mutex<RateLimiterState>>,
+    key: str,
+    limit: u32,
+    now_ns: u64,
+) -> RateDecision {
+    let now_s = now_ns / 1_000_000_000u64
+    let window_s: u64 = 60u64
+    std.sync.Shared.with_mutex(state, { mut st =>
+        // Bound memory cleanly by pruning expired buckets if the table grows large.
+        if st.buckets.len() > 2048u64 {
+            let kept: Vec<(str, RateBucket)> = []
+            for i in 0..st.buckets.len() {
+                let .Some(entry) = st.buckets.get_view(i) else { continue }
+                if now_s < entry.1.window_start_s + window_s {
+                    kept.push((entry.0.clone(), RateBucket { window_start_s: entry.1.window_start_s, count: entry.1.count }))
+                }
+            }
+            st.buckets = if kept.len() > 4096u64 { [] } else { kept }
+        }
+
+        let found_idx: Option<u64> = .None
+        for i in 0..st.buckets.len() {
+            let .Some(entry) = st.buckets.get_view(i) else { continue }
+            if entry.0 == key {
+                found_idx = .Some(i)
+                break
+            }
+        }
+
+        match found_idx {
+            .Some(idx) => {
+                let b = st.buckets[idx].1
+                if now_s >= b.window_start_s + window_s {
+                    st.buckets[idx].1 = RateBucket { window_start_s: now_s, count: 1u32 }
+                    RateDecision {
+                        allowed: true,
+                        limit: limit,
+                        remaining: if limit > 0u32 { limit - 1u32 } else { 0u32 },
+                        retry_after_s: 0u64,
+                    }
+                } else if b.count >= limit {
+                    let elapsed = now_s - b.window_start_s
+                    let retry = if window_s > elapsed { window_s - elapsed } else { 1u64 }
+                    RateDecision {
+                        allowed: false,
+                        limit: limit,
+                        remaining: 0u32,
+                        retry_after_s: retry,
+                    }
+                } else {
+                    let next = b.count + 1u32
+                    st.buckets[idx].1 = RateBucket { window_start_s: b.window_start_s, count: next }
+                    RateDecision {
+                        allowed: true,
+                        limit: limit,
+                        remaining: limit - next,
+                        retry_after_s: 0u64,
+                    }
+                }
+            },
+            .None => {
+                st.buckets.push((key.clone(), RateBucket { window_start_s: now_s, count: 1u32 }))
+                RateDecision {
+                    allowed: true,
+                    limit: limit,
+                    remaining: if limit > 0u32 { limit - 1u32 } else { 0u32 },
+                    retry_after_s: 0u64,
+                }
+            },
+        }
+    })
+}
+
+fn resolve_cors_origin(cfg_origins: str, req_origin: Option<str>) -> Option<str> {
+    let trimmed = cfg_origins.trim()
+    if trimmed == "*" {
+        return .Some("*")
+    }
+    let .Some(origin) = req_origin else { return .None }
+    let target = origin.trim()
+    if target.is_empty() {
+        return .None
+    }
+    let pos: u64 = 0u64
+    let n = trimmed.len()
+    while pos <= n {
+        let rest = trimmed[pos..n].clone()
+        let next_comma: Option<u64> = try {
+            .Some(rest.find(",")?)
+        } catch {
+            std.NotFound { .. } => .None,
+        }
+        let part = match next_comma {
+            .Some(c) => rest[0..c].trim(),
+            .None => rest.trim(),
+        }
+        if !part.is_empty() && part == target {
+            return .Some(part.clone())
+        }
+        match next_comma {
+            .Some(c) => pos = pos + c + 1u64,
+            .None => break,
+        }
+    }
+    .None
+}
+
+pub fn apply_public_headers(
+    move resp: http.Response,
+    req: http.Request,
+    cfg: AppConfig,
+    decision: Option<RateDecision>,
+    cache_control: str,
+) -> http.Response {
+    let out = resp
+        .with_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        .with_header("Access-Control-Allow-Headers", "Content-Type")
+        .with_header("Vary", "Origin")
+    if !cache_control.is_empty() {
+        out = out.with_header("Cache-Control", cache_control)
+    }
+    if resolve_cors_origin(cfg.public_cors_origin, req.header("Origin")) is .Some(allow) {
+        out = out.with_header("Access-Control-Allow-Origin", allow)
+    }
+    if decision is .Some(d) {
+        out = out
+            .with_header("X-RateLimit-Limit", "${d.limit}")
+            .with_header("X-RateLimit-Remaining", "${d.remaining}")
+        if !d.allowed {
+            out = out.with_header("Retry-After", "${d.retry_after_s}")
+        }
+    }
+    out
+}

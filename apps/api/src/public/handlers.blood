@@ -1,0 +1,643 @@
+namespace castline_api
+
+// Strictly sanitized read-only HTTP handlers for the public Guest Portal (/api/public/*).
+// Every query filters cars by `c.archived_at IS NULL AND c.ownership_status = 'owned'`.
+
+const PUBLIC_CAR_SUMMARY_SELECT: str = """
+SELECT c.id::text AS id,
+       c.vehicle_model,
+       vm.name AS vehicle_manufacturer_name,
+       c.vehicle_year,
+       c.colour,
+       dm.name AS diecast_manufacturer_name,
+       sc.label AS scale_label,
+       ser.name AS series_name,
+       ed.name AS edition_name,
+       ed.color AS edition_color,
+       c.release_year,
+       c.quantity,
+       c.location_id::text AS location_id,
+       loc.name AS location_name,
+       c.is_favourite,
+       pimg.id::text AS primary_image_id,
+       coalesce(imgc.cnt, 0)::bigint AS image_count
+FROM cars c
+LEFT JOIN vehicle_manufacturers vm ON vm.id = c.vehicle_manufacturer_id
+INNER JOIN diecast_manufacturers dm ON dm.id = c.diecast_manufacturer_id
+LEFT JOIN scales sc ON sc.id = c.scale_id
+LEFT JOIN series ser ON ser.id = c.series_id
+LEFT JOIN editions ed ON ed.id = c.edition_id
+LEFT JOIN locations loc ON loc.id = c.location_id
+LEFT JOIN LATERAL (
+    SELECT ci.id FROM car_images ci
+    WHERE ci.car_id = c.id
+    ORDER BY ci.is_primary DESC, ci.sort_order ASC, ci.created_at ASC
+    LIMIT 1
+) pimg ON TRUE
+LEFT JOIN LATERAL (
+    SELECT count(*) AS cnt FROM car_images ci WHERE ci.car_id = c.id
+) imgc ON TRUE
+"""
+
+fn public_sort_clause(sort: str) -> str {
+    match sort {
+        "created_asc" => "c.created_at ASC, c.id ASC",
+        "model_asc" => "lower(c.vehicle_model) ASC, c.id ASC",
+        "model_desc" => "lower(c.vehicle_model) DESC, c.id DESC",
+        "vehicle_mfr_asc" => "lower(coalesce(vm.name, '')) ASC, lower(c.vehicle_model) ASC, c.id ASC",
+        "diecast_mfr_asc" => "lower(dm.name) ASC, lower(c.vehicle_model) ASC, c.id ASC",
+        "release_year_desc" => "c.release_year DESC NULLS LAST, c.created_at DESC, c.id DESC",
+        "release_year_asc" => "c.release_year ASC NULLS LAST, c.created_at DESC, c.id DESC",
+        _ => "c.created_at DESC, c.id DESC",
+    }
+}
+
+fn hydrate_public_car_summaries(rows: Vec<PublicCarSummaryRow>) -> Vec<PublicCarSummaryDto> needs { sql.Db } fails { sql.Error } {
+    if rows.is_empty() {
+        return []
+    }
+    let id_csv = ""
+    for i in 0..rows.len() {
+        let .Some(r) = rows.get_view(i) else { continue }
+        if i > 0 { id_csv.push(",") }
+        id_csv.push(r.id)
+    }
+    let tag_rows = sql"""
+SELECT ct.car_id::text AS car_id, t.id::text AS id, t.name, t.color
+FROM car_tags ct
+INNER JOIN tags t ON t.id = ct.tag_id
+WHERE ct.car_id = ANY(string_to_array($id_csv, ',')::uuid[])
+ORDER BY lower(t.name) ASC
+""".query_as<CarTagRow>()?
+
+    let out: Vec<PublicCarSummaryDto> = Vec.with_capacity<PublicCarSummaryDto>(rows.len())
+    for i in 0..rows.len() {
+        let .Some(r) = rows.get_cloned(i) else { continue }
+        let tags: Vec<PublicTagDto> = []
+        for j in 0..tag_rows.len() {
+            let .Some(tr) = tag_rows.get_view(j) else { continue }
+            if tr.car_id == r.id {
+                tags.push(PublicTagDto {
+                    id: tr.id.clone(),
+                    name: tr.name.clone(),
+                    color: tr.color.clone(),
+                })
+            }
+        }
+        let thumb_url: Option<str> = match r.primary_image_id {
+            .Some(pid) => .Some("/api/public/media/cars/$pid/thumb"),
+            .None => .None,
+        }
+        out.push(PublicCarSummaryDto {
+            id: r.id,
+            vehicle_model: r.vehicle_model,
+            vehicle_manufacturer_name: r.vehicle_manufacturer_name,
+            vehicle_year: r.vehicle_year,
+            colour: r.colour,
+            diecast_manufacturer_name: r.diecast_manufacturer_name,
+            scale_label: r.scale_label,
+            series_name: r.series_name,
+            edition_name: r.edition_name,
+            edition_color: r.edition_color,
+            release_year: r.release_year,
+            quantity: r.quantity,
+            location_id: r.location_id,
+            location_name: r.location_name,
+            is_favourite: r.is_favourite,
+            primary_thumb_url: thumb_url,
+            image_count: r.image_count,
+            tags: tags,
+        })
+    }
+    out
+}
+
+pub fn handle_public_summary(req_id: str) -> http.Response needs { sql.Db } {
+    let counts = sql"""
+SELECT count(*)::bigint AS total_entries,
+       coalesce(sum(quantity), 0)::bigint AS total_quantity
+FROM cars
+WHERE archived_at IS NULL AND ownership_status = 'owned'
+""".query_one<PublicSummaryCountsRow>() catch { err => return map_sql_error(err, req_id) }
+
+    let dm_facets = sql"""
+SELECT dm.id::text AS id, dm.name, count(c.id)::bigint AS car_count
+FROM diecast_manufacturers dm
+INNER JOIN cars c ON c.diecast_manufacturer_id = dm.id
+WHERE c.archived_at IS NULL AND c.ownership_status = 'owned'
+GROUP BY dm.id, dm.name
+ORDER BY lower(dm.name) ASC
+""".query_as<PublicFacetDto>() catch { err => return map_sql_error(err, req_id) }
+
+    let vm_facets = sql"""
+SELECT vm.id::text AS id, vm.name, count(c.id)::bigint AS car_count
+FROM vehicle_manufacturers vm
+INNER JOIN cars c ON c.vehicle_manufacturer_id = vm.id
+WHERE c.archived_at IS NULL AND c.ownership_status = 'owned'
+GROUP BY vm.id, vm.name
+ORDER BY lower(vm.name) ASC
+""".query_as<PublicFacetDto>() catch { err => return map_sql_error(err, req_id) }
+
+    let scale_facets = sql"""
+SELECT sc.id::text AS id, sc.label AS name, count(c.id)::bigint AS car_count
+FROM scales sc
+INNER JOIN cars c ON c.scale_id = sc.id
+WHERE c.archived_at IS NULL AND c.ownership_status = 'owned'
+GROUP BY sc.id, sc.label, sc.sort_order
+ORDER BY sc.sort_order ASC, lower(sc.label) ASC
+""".query_as<PublicFacetDto>() catch { err => return map_sql_error(err, req_id) }
+
+    let edition_facets = sql"""
+SELECT ed.id::text AS id, ed.name, ed.color, count(c.id)::bigint AS car_count
+FROM editions ed
+INNER JOIN cars c ON c.edition_id = ed.id
+WHERE c.archived_at IS NULL AND c.ownership_status = 'owned'
+GROUP BY ed.id, ed.name, ed.color
+ORDER BY lower(ed.name) ASC
+""".query_as<PublicEditionFacetDto>() catch { err => return map_sql_error(err, req_id) }
+
+    http.Response.json(200, PublicSummaryResponseDto {
+        portal_title: "Castline Garage",
+        total_entries: counts.total_entries,
+        total_quantity: counts.total_quantity,
+        diecast_manufacturers: dm_facets,
+        vehicle_manufacturers: vm_facets,
+        scales: scale_facets,
+        editions: edition_facets,
+    })
+}
+
+pub fn handle_public_list_cars(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let qs = decode_query_string(req, req_id) catch { res => return res }
+    let q_opt = query_param(qs, "q")
+    let dm_id = query_param(qs, "diecast_manufacturer_id")
+    let vm_id = query_param(qs, "vehicle_manufacturer_id")
+    let scale_id = query_param(qs, "scale_id")
+    let edition_id = query_param(qs, "edition_id")
+    let loc_id = query_param(qs, "location_id")
+    let inc_desc = query_bool(qs, "include_descendants") ?? true
+    let fav_opt = query_bool(qs, "is_favourite")
+    let sort_raw = query_param(qs, "sort") ?? "created_desc"
+    let limit_raw = query_i64(qs, "limit") catch { err => return json_error(422, "validation_error", err.message, req_id) }
+    let offset_raw = query_i64(qs, "offset") catch { err => return json_error(422, "validation_error", err.message, req_id) }
+    let lim = match limit_raw {
+        .Some(n) => if n < 1i64 { 1i64 } else if n > 60i64 { 60i64 } else { n },
+        .None => 24i64,
+    }
+    let off = match offset_raw {
+        .Some(n) => if n < 0i64 { 0i64 } else { n },
+        .None => 0i64,
+    }
+
+    if dm_id is .Some(v) { if !is_valid_uuid(v) { return json_error(400, "invalid_id", "invalid diecast_manufacturer_id", req_id) } }
+    if vm_id is .Some(v) { if !is_valid_uuid(v) { return json_error(400, "invalid_id", "invalid vehicle_manufacturer_id", req_id) } }
+    if scale_id is .Some(v) { if !is_valid_uuid(v) { return json_error(400, "invalid_id", "invalid scale_id", req_id) } }
+    if edition_id is .Some(v) { if !is_valid_uuid(v) { return json_error(400, "invalid_id", "invalid edition_id", req_id) } }
+    if loc_id is .Some(v) { if !is_valid_uuid(v) { return json_error(400, "invalid_id", "invalid location_id", req_id) } }
+
+    let parts: Vec<sql.Query> = [
+        sql.frag("c.archived_at IS NULL"),
+        sql.frag("c.ownership_status = 'owned'"),
+    ]
+    if q_opt is .Some(q) {
+        let like_q = "%$q%"
+        parts.push(sql"(c.search_vector @@ websearch_to_tsquery('simple', $q) OR c.vehicle_model ILIKE $like_q OR coalesce(vm.name, '') ILIKE $like_q OR dm.name ILIKE $like_q OR coalesce(ser.name, '') ILIKE $like_q)")
+    }
+    if dm_id is .Some(v) { parts.push(sql"c.diecast_manufacturer_id = CAST($v AS uuid)") }
+    if vm_id is .Some(v) { parts.push(sql"c.vehicle_manufacturer_id = CAST($v AS uuid)") }
+    if scale_id is .Some(v) { parts.push(sql"c.scale_id = CAST($v AS uuid)") }
+    if edition_id is .Some(v) { parts.push(sql"c.edition_id = CAST($v AS uuid)") }
+    if loc_id is .Some(lid) {
+        if inc_desc {
+            parts.push(sql"""
+c.location_id IN (
+    WITH RECURSIVE sub AS (
+        SELECT id FROM locations WHERE id = CAST($lid AS uuid)
+        UNION ALL
+        SELECT l.id FROM locations l INNER JOIN sub s ON l.parent_id = s.id
+    )
+    SELECT id FROM sub
+)
+""")
+        } else {
+            parts.push(sql"c.location_id = CAST($lid AS uuid)")
+        }
+    }
+    if fav_opt is .Some(fav) { parts.push(sql"c.is_favourite = $fav") }
+
+    let where_frag = sql.where_all(parts.view_of())
+    let count_q = sql"""
+SELECT count(*)::bigint AS cnt
+FROM cars c
+LEFT JOIN vehicle_manufacturers vm ON vm.id = c.vehicle_manufacturer_id
+INNER JOIN diecast_manufacturers dm ON dm.id = c.diecast_manufacturer_id
+LEFT JOIN series ser ON ser.id = c.series_id
+$where_frag
+"""
+    let total_row = count_q.query_one<CountRow>() catch { err => return map_sql_error(err, req_id) }
+
+    let summary_frag = sql.frag(PUBLIC_CAR_SUMMARY_SELECT)
+    let order_frag = sql.frag(public_sort_clause(sort_raw))
+    let list_q = sql"$summary_frag $where_frag ORDER BY $order_frag LIMIT $lim OFFSET $off"
+    let rows = list_q.query_as<PublicCarSummaryRow>() catch { err => return map_sql_error(err, req_id) }
+    let items = hydrate_public_car_summaries(rows) catch { err => return map_sql_error(err, req_id) }
+    let has_more = off + items.len().to_i64() < total_row.cnt
+
+    http.Response.json(200, PublicCarListResponseDto {
+        items: items,
+        total: total_row.cnt,
+        limit: lim,
+        offset: off,
+        has_more: has_more,
+    })
+}
+
+pub fn handle_public_get_car(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let car_id = req.param(0) ?? ""
+    if !is_valid_uuid(car_id) {
+        return json_error(400, "invalid_id", "car id must be a valid UUID", req_id)
+    }
+    let row_opt = sql"""
+SELECT c.id::text AS id,
+       c.vehicle_model,
+       vm.name AS vehicle_manufacturer_name,
+       c.vehicle_generation,
+       c.vehicle_year,
+       cat.name AS category_name,
+       c.colour,
+       c.livery,
+       c.country_of_origin,
+       dm.name AS diecast_manufacturer_name,
+       sc.label AS scale_label,
+       ser.name AS series_name,
+       c.casting_number,
+       c.product_number,
+       c.release_year,
+       ed.name AS edition_name,
+       ed.color AS edition_color,
+       c.variant,
+       c.material,
+       c.production_quantity,
+       c.production_number,
+       c.packaging_type,
+       c.quantity,
+       c.location_id::text AS location_id,
+       loc.name AS location_name,
+       c.reference_links::text AS reference_links,
+       c.is_favourite,
+       c.short_code,
+       c.diecast_manufacturer_id::text AS diecast_manufacturer_id,
+       c.vehicle_manufacturer_id::text AS vehicle_manufacturer_id,
+       c.series_id::text AS series_id
+FROM cars c
+LEFT JOIN vehicle_manufacturers vm ON vm.id = c.vehicle_manufacturer_id
+INNER JOIN diecast_manufacturers dm ON dm.id = c.diecast_manufacturer_id
+LEFT JOIN categories cat ON cat.id = c.category_id
+LEFT JOIN scales sc ON sc.id = c.scale_id
+LEFT JOIN series ser ON ser.id = c.series_id
+LEFT JOIN editions ed ON ed.id = c.edition_id
+LEFT JOIN locations loc ON loc.id = c.location_id
+WHERE c.id = CAST($car_id AS uuid)
+  AND c.archived_at IS NULL
+  AND c.ownership_status = 'owned'
+""".query_opt<PublicCarDetailRow>() catch { err => return map_sql_error(err, req_id) }
+
+    let .Some(r) = row_opt else {
+        return json_error(404, "not_found", "car not found", req_id)
+    }
+
+    let img_rows = sql"""
+SELECT id::text AS id, car_id::text AS car_id, storage_key, thumb_key, mime_type,
+       byte_size, width, height, sort_order, is_primary, created_at::text AS created_at
+FROM car_images
+WHERE car_id = CAST($car_id AS uuid)
+ORDER BY is_primary DESC, sort_order ASC, created_at ASC
+""".query_as<CarImageRow>() catch { err => return map_sql_error(err, req_id) }
+    let images: Vec<PublicImageDto> = []
+    for i in 0..img_rows.len() {
+        let .Some(ir) = img_rows.get_view(i) else { continue }
+        let iid = ir.id.clone()
+        images.push(PublicImageDto {
+            id: iid.clone(),
+            thumb_url: "/api/public/media/cars/$iid/thumb",
+            original_url: "/api/public/media/cars/$iid/original",
+            width: ir.width,
+            height: ir.height,
+            is_primary: ir.is_primary,
+        })
+    }
+
+    let tag_rows = sql"""
+SELECT t.id::text AS id, t.name, t.color
+FROM car_tags ct
+INNER JOIN tags t ON t.id = ct.tag_id
+WHERE ct.car_id = CAST($car_id AS uuid)
+ORDER BY lower(t.name) ASC
+""".query_as<PublicTagDto>() catch { err => return map_sql_error(err, req_id) }
+
+    let rel_model = r.vehicle_model.clone()
+    let rel_dm_id = r.diecast_manufacturer_id.clone()
+    let rel_summary_frag = sql.frag(PUBLIC_CAR_SUMMARY_SELECT)
+    let rel_rows = sql"""
+$rel_summary_frag
+WHERE c.id <> CAST($car_id AS uuid)
+  AND c.archived_at IS NULL
+  AND c.ownership_status = 'owned'
+  AND (lower(btrim(c.vehicle_model)) = lower(btrim($rel_model))
+       OR c.diecast_manufacturer_id = CAST($rel_dm_id AS uuid))
+ORDER BY CASE WHEN lower(btrim(c.vehicle_model)) = lower(btrim($rel_model)) THEN 0 ELSE 1 END ASC,
+         c.created_at DESC
+LIMIT 8
+""".query_as<PublicCarSummaryRow>() catch { err => return map_sql_error(err, req_id) }
+    let related = hydrate_public_car_summaries(rel_rows) catch { err => return map_sql_error(err, req_id) }
+
+    http.Response.json(200, PublicCarDetailDto {
+        id: r.id,
+        vehicle_model: r.vehicle_model,
+        vehicle_manufacturer_name: r.vehicle_manufacturer_name,
+        vehicle_generation: r.vehicle_generation,
+        vehicle_year: r.vehicle_year,
+        category_name: r.category_name,
+        colour: r.colour,
+        livery: r.livery,
+        country_of_origin: r.country_of_origin,
+        diecast_manufacturer_name: r.diecast_manufacturer_name,
+        scale_label: r.scale_label,
+        series_name: r.series_name,
+        casting_number: r.casting_number,
+        product_number: r.product_number,
+        release_year: r.release_year,
+        edition_name: r.edition_name,
+        edition_color: r.edition_color,
+        variant: r.variant,
+        material: r.material,
+        production_quantity: r.production_quantity,
+        production_number: r.production_number,
+        packaging_type: r.packaging_type,
+        quantity: r.quantity,
+        location_id: r.location_id,
+        location_name: r.location_name,
+        reference_links: r.reference_links,
+        is_favourite: r.is_favourite,
+        short_code: r.short_code,
+        tags: tag_rows,
+        images: images,
+        related: related,
+    })
+}
+
+fn load_public_location_summaries() -> Vec<PublicLocationSummaryDto> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"""
+WITH RECURSIVE tree AS (
+    SELECT l.id AS root_id, l.id AS node_id
+    FROM locations l
+    UNION ALL
+    SELECT t.root_id, c.id AS node_id
+    FROM tree t
+    INNER JOIN locations c ON c.parent_id = t.node_id
+),
+direct_counts AS (
+    SELECT location_id, count(*)::bigint AS cnt
+    FROM cars
+    WHERE archived_at IS NULL AND ownership_status = 'owned' AND location_id IS NOT NULL
+    GROUP BY location_id
+),
+subtree_counts AS (
+    SELECT t.root_id AS location_id, coalesce(sum(dc.cnt), 0)::bigint AS total_cnt
+    FROM tree t
+    LEFT JOIN direct_counts dc ON dc.location_id = t.node_id
+    GROUP BY t.root_id
+)
+SELECT l.id::text AS id,
+       l.parent_id::text AS parent_id,
+       l.name,
+       l.location_type,
+       l.description,
+       l.short_code,
+       coalesce(dc.cnt, 0)::bigint AS direct_car_count,
+       coalesce(sc.total_cnt, 0)::bigint AS total_car_count,
+       pimg.id::text AS primary_image_id
+FROM locations l
+LEFT JOIN direct_counts dc ON dc.location_id = l.id
+LEFT JOIN subtree_counts sc ON sc.location_id = l.id
+LEFT JOIN LATERAL (
+    SELECT li.id FROM location_images li
+    WHERE li.location_id = l.id
+    ORDER BY li.is_primary DESC, li.sort_order ASC, li.created_at ASC
+    LIMIT 1
+) pimg ON TRUE
+ORDER BY lower(l.name) ASC
+""".query_as<PublicLocationSummaryRow>()?
+
+    let out: Vec<PublicLocationSummaryDto> = []
+    for i in 0..rows.len() {
+        let .Some(r) = rows.get_cloned(i) else { continue }
+        let thumb: Option<str> = match r.primary_image_id {
+            .Some(pid) => .Some("/api/public/media/locations/$pid/thumb"),
+            .None => .None,
+        }
+        out.push(PublicLocationSummaryDto {
+            id: r.id,
+            parent_id: r.parent_id,
+            name: r.name,
+            location_type: r.location_type,
+            description: r.description,
+            short_code: r.short_code,
+            direct_car_count: r.direct_car_count,
+            total_car_count: r.total_car_count,
+            primary_thumb_url: thumb,
+        })
+    }
+    out
+}
+
+pub fn handle_public_list_locations(req_id: str) -> http.Response needs { sql.Db } {
+    let rows = load_public_location_summaries() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, rows)
+}
+
+pub fn handle_public_get_location(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let loc_id = req.param(0) ?? ""
+    if !is_valid_uuid(loc_id) {
+        return json_error(400, "invalid_id", "location id must be a valid UUID", req_id)
+    }
+    let all = load_public_location_summaries() catch { err => return map_sql_error(err, req_id) }
+    let target_opt: Option<PublicLocationSummaryDto> = .None
+    let children: Vec<PublicLocationSummaryDto> = []
+    for i in 0..all.len() {
+        let .Some(item) = all.get_cloned(i) else { continue }
+        if item.id == loc_id {
+            target_opt = .Some(item)
+        } else if item.parent_id == .Some(loc_id.clone()) {
+            children.push(item)
+        }
+    }
+    let .Some(target) = target_opt else {
+        return json_error(404, "not_found", "location not found", req_id)
+    }
+
+    let ancestors = sql"""
+WITH RECURSIVE anc AS (
+    SELECT parent_id, 0 AS depth FROM locations WHERE id = CAST($loc_id AS uuid)
+    UNION ALL
+    SELECT l.parent_id, anc.depth + 1
+    FROM locations l
+    INNER JOIN anc ON l.id = anc.parent_id
+    WHERE anc.parent_id IS NOT NULL
+)
+SELECT l.id::text AS id, l.name
+FROM anc
+INNER JOIN locations l ON l.id = anc.parent_id
+ORDER BY anc.depth DESC
+""".query_as<LocationAncestorDto>() catch { err => return map_sql_error(err, req_id) }
+
+    let img_rows = sql"""
+SELECT id::text AS id, location_id::text AS location_id, storage_key, thumb_key, mime_type,
+       byte_size, width, height, sort_order, is_primary, created_at::text AS created_at
+FROM location_images
+WHERE location_id = CAST($loc_id AS uuid)
+ORDER BY is_primary DESC, sort_order ASC, created_at ASC
+""".query_as<LocationImageRow>() catch { err => return map_sql_error(err, req_id) }
+    let images: Vec<PublicImageDto> = []
+    for i in 0..img_rows.len() {
+        let .Some(ir) = img_rows.get_view(i) else { continue }
+        let iid = ir.id.clone()
+        images.push(PublicImageDto {
+            id: iid.clone(),
+            thumb_url: "/api/public/media/locations/$iid/thumb",
+            original_url: "/api/public/media/locations/$iid/original",
+            width: ir.width,
+            height: ir.height,
+            is_primary: ir.is_primary,
+        })
+    }
+
+    http.Response.json(200, PublicLocationDetailDto {
+        id: target.id,
+        parent_id: target.parent_id,
+        name: target.name,
+        location_type: target.location_type,
+        description: target.description,
+        short_code: target.short_code,
+        direct_car_count: target.direct_car_count,
+        total_car_count: target.total_car_count,
+        ancestors: ancestors,
+        children: children,
+        images: images,
+    })
+}
+
+pub fn handle_public_lookup(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let raw_code = (req.param(0) ?? "").trim()
+    if raw_code.is_empty() {
+        return json_error(400, "invalid_code", "code is required", req_id)
+    }
+    let car_opt = if is_valid_uuid(raw_code) {
+        sql"""
+SELECT c.id::text AS id, c.short_code, c.vehicle_model AS label
+FROM cars c
+WHERE c.id = CAST($raw_code AS uuid) AND c.archived_at IS NULL AND c.ownership_status = 'owned'
+LIMIT 1
+""".query_opt<PublicLookupRow>() catch { err => return map_sql_error(err, req_id) }
+    } else {
+        sql"""
+SELECT c.id::text AS id, c.short_code, c.vehicle_model AS label
+FROM cars c
+WHERE upper(c.short_code) = upper($raw_code) AND c.archived_at IS NULL AND c.ownership_status = 'owned'
+LIMIT 1
+""".query_opt<PublicLookupRow>() catch { err => return map_sql_error(err, req_id) }
+    }
+    if car_opt is .Some(cr) {
+        return http.Response.json(200, PublicLookupDto {
+            kind: "car",
+            id: cr.id.clone(),
+            short_code: cr.short_code,
+            label: cr.label,
+            url_path: "/cars/${cr.id}",
+        })
+    }
+
+    let loc_opt = if is_valid_uuid(raw_code) {
+        sql"SELECT id::text AS id, short_code, name AS label FROM locations WHERE id = CAST($raw_code AS uuid) LIMIT 1"
+            .query_opt<PublicLookupRow>() catch { err => return map_sql_error(err, req_id) }
+    } else {
+        sql"SELECT id::text AS id, short_code, name AS label FROM locations WHERE upper(short_code) = upper($raw_code) LIMIT 1"
+            .query_opt<PublicLookupRow>() catch { err => return map_sql_error(err, req_id) }
+    }
+    if loc_opt is .Some(lr) {
+        return http.Response.json(200, PublicLookupDto {
+            kind: "location",
+            id: lr.id.clone(),
+            short_code: lr.short_code,
+            label: lr.label,
+            url_path: "/storage/${lr.id}",
+        })
+    }
+
+    json_error(404, "not_found", "item not found", req_id)
+}
+
+pub fn handle_public_car_media(req: http.Request, cfg: AppConfig, req_id: str, thumb: bool) -> http.Response needs { sql.Db, std.sys.Fs } {
+    let image_id = req.param(0) ?? ""
+    if !is_valid_uuid(image_id) {
+        return json_error(400, "invalid_id", "image id must be a valid UUID", req_id)
+    }
+    let found = sql"""
+SELECT ci.id::text AS id, ci.car_id::text AS car_id, ci.storage_key, ci.thumb_key, ci.mime_type,
+       ci.byte_size, ci.width, ci.height, ci.sort_order, ci.is_primary, ci.created_at::text AS created_at
+FROM car_images ci
+INNER JOIN cars c ON c.id = ci.car_id
+WHERE ci.id = CAST($image_id AS uuid)
+  AND c.archived_at IS NULL
+  AND c.ownership_status = 'owned'
+""".query_opt<CarImageRow>() catch { err => return map_sql_error(err, req_id) }
+
+    let .Some(row) = found else {
+        return json_error(404, "not_found", "image not found", req_id)
+    }
+    let (subdir, key, ctype) = if thumb {
+        let tk = match row.thumb_key {
+            .Some(k) => k.clone(),
+            .None => row.storage_key.clone(),
+        }
+        let ct = if row.thumb_key.is_some() { "image/jpeg" } else { row.mime_type.clone() }
+        ("thumbnails", tk, ct)
+    } else {
+        ("originals", row.storage_key.clone(), row.mime_type.clone())
+    }
+    let data = read_car_media_file(cfg.data_dir, subdir, key, cfg.max_upload_bytes) catch {
+        err => return json_error(500, "storage_error", std.text.show(err), req_id),
+    }
+    http.Response.bytes(200, move data).with_content_type(ctype)
+}
+
+pub fn handle_public_location_media(req: http.Request, cfg: AppConfig, req_id: str, thumb: bool) -> http.Response needs { sql.Db, std.sys.Fs } {
+    let image_id = req.param(0) ?? ""
+    if !is_valid_uuid(image_id) {
+        return json_error(400, "invalid_id", "image id must be a valid UUID", req_id)
+    }
+    let found = sql"""
+SELECT id::text AS id, location_id::text AS location_id, storage_key, thumb_key, mime_type,
+       byte_size, width, height, sort_order, is_primary, created_at::text AS created_at
+FROM location_images
+WHERE id = CAST($image_id AS uuid)
+""".query_opt<LocationImageRow>() catch { err => return map_sql_error(err, req_id) }
+
+    let .Some(row) = found else {
+        return json_error(404, "not_found", "image not found", req_id)
+    }
+    let (subdir, key, ctype) = if thumb {
+        let tk = match row.thumb_key {
+            .Some(k) => k.clone(),
+            .None => row.storage_key.clone(),
+        }
+        let ct = if row.thumb_key.is_some() { "image/jpeg" } else { row.mime_type.clone() }
+        ("thumbnails", tk, ct)
+    } else {
+        ("originals", row.storage_key.clone(), row.mime_type.clone())
+    }
+    let data = read_media_file(cfg.data_dir, "locations", subdir, key, cfg.max_upload_bytes) catch {
+        err => return json_error(500, "storage_error", std.text.show(err), req_id),
+    }
+    http.Response.bytes(200, move data).with_content_type(ctype)
+}

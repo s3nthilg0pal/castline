@@ -1,0 +1,62 @@
+name: Deploy Guest Portal (Azure Static Web Apps)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/guest/**'
+      - '.github/workflows/deploy-guest-swa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build_and_deploy:
+    name: Build & Deploy @castline/guest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.15.0
+          cache: pnpm
+
+      - name: Install Vite+ 1.12.0
+        run: |
+          curl -fsSL https://vite.plus | VP_VERSION=1.12.0 VP_NODE_MANAGER=no bash
+          echo "$HOME/.local/share/vite-plus/bin" >> "$GITHUB_PATH"
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build guest portal
+        env:
+          VITE_PUBLIC_API_URL: ${{ vars.GUEST_PUBLIC_API_URL }}
+        run: vp run --filter @castline/guest build
+
+      - name: Check Azure SWA token
+        id: swa_check
+        env:
+          TOKEN: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN }}
+        run: |
+          if [ -n "$TOKEN" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "AZURE_STATIC_WEB_APPS_API_TOKEN secret not set yet — skipping Azure deploy (see docs/guest-portal-azure-swa.md)."
+          fi
+
+      - name: Deploy to Azure Static Web Apps
+        if: steps.swa_check.outputs.configured == 'true'
+        uses: Azure/static-web-apps-deploy@v1
+        with:
+          azure_static_web_apps_api_token: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN }}
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          action: upload
+          app_location: apps/guest/dist
+          skip_app_build: true
