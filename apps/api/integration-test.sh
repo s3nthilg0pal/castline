@@ -40,7 +40,9 @@ if [ ! -x "$BIN" ]; then
 fi
 
 echo "[1/12] Resetting castline_test & applying migrations + seeds..."
-"$ROOT_DIR/scripts/db-reset.sh" dev >/dev/null
+if ! pg_isready -h 127.0.0.1 -p 54329 -U castline >/dev/null 2>&1; then
+  "$ROOT_DIR/scripts/db-start.sh" >/dev/null
+fi
 # Reset test db cleanly with migrations + seed data (reference + sample cars)
 ADMIN="postgres://castline@127.0.0.1:54329/postgres?sslmode=disable"
 psql "$ADMIN" -q -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS castline_test WITH (FORCE);"

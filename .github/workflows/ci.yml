@@ -20,7 +20,7 @@ jobs:
           cache: pnpm
       - name: Install Vite+ 1.12.0
         run: |
-          curl -fsSL https://vite.plus | VP_VERSION=1.12.0 VP_NODE_MANAGER=no sh
+          curl -fsSL https://vite.plus | VP_VERSION=1.12.0 VP_NODE_MANAGER=no bash
           echo "$HOME/.local/share/vite-plus/bin" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
       - run: vp check
@@ -99,7 +99,7 @@ jobs:
           cache: pnpm
       - name: Install Vite+ 1.12.0 & Blood 0.0.25
         run: |
-          curl -fsSL https://vite.plus | VP_VERSION=1.12.0 VP_NODE_MANAGER=no sh
+          curl -fsSL https://vite.plus | VP_VERSION=1.12.0 VP_NODE_MANAGER=no bash
           curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.sh -o /tmp/blood-install.sh
           sh /tmp/blood-install.sh --version 0.0.25
           rm -f /tmp/blood-install.sh
