@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Archive,
   ArrowLeft,
   ArrowSquareOut,
   CarProfile,
@@ -9,8 +8,6 @@ import {
   Check,
   Copy,
   Heart,
-  MagnifyingGlass,
-  MapPin,
   Moon,
   Sun,
   X,
@@ -21,26 +18,16 @@ import {
   type PublicCarDetail,
   type PublicCarSummary,
   type PublicImage,
-  type PublicLocationDetail,
-  type PublicLocationSummary,
   type PublicSummary,
 } from './lib/api';
 import { formatReferenceLabel } from './lib/wiki';
 
-type Route =
-  | { page: 'garage' }
-  | { page: 'car'; carId: string }
-  | { page: 'storage' }
-  | { page: 'location'; locationId: string }
-  | { page: 'lookup'; code: string };
+type Route = { page: 'garage' } | { page: 'car'; carId: string } | { page: 'lookup'; code: string };
 
 function parsePath(pathname: string): Route {
   const clean = pathname.replace(/\/+$/, '') || '/';
   const carMatch = /^\/cars\/([^/]+)$/.exec(clean);
   if (carMatch?.[1]) return { page: 'car', carId: decodeURIComponent(carMatch[1]) };
-  if (clean === '/storage') return { page: 'storage' };
-  const locMatch = /^\/storage\/([^/]+)$/.exec(clean);
-  if (locMatch?.[1]) return { page: 'location', locationId: decodeURIComponent(locMatch[1]) };
   const lookupMatch = /^\/lookup\/([^/]+)$/.exec(clean);
   if (lookupMatch?.[1]) return { page: 'lookup', code: decodeURIComponent(lookupMatch[1]) };
   return { page: 'garage' };
@@ -240,20 +227,6 @@ function GaragePage({ onOpen }: { onOpen: (to: string) => void }) {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [q, setQ] = useState('');
-  const [debouncedQ, setDebouncedQ] = useState('');
-  const [dmId, setDmId] = useState('');
-  const [vmId, setVmId] = useState('');
-  const [scaleId, setScaleId] = useState('');
-  const [editionId, setEditionId] = useState('');
-  const [favOnly, setFavOnly] = useState(false);
-  const [sort, setSort] = useState('created_desc');
-
-  useEffect(() => {
-    const t = setTimeout(() => setDebouncedQ(q.trim()), 250);
-    return () => clearTimeout(t);
-  }, [q]);
-
   useEffect(() => {
     let alive = true;
     guestApi
@@ -275,13 +248,7 @@ function GaragePage({ onOpen }: { onOpen: (to: string) => void }) {
     setError(null);
     guestApi
       .cars({
-        q: debouncedQ || undefined,
-        diecast_manufacturer_id: dmId || undefined,
-        vehicle_manufacturer_id: vmId || undefined,
-        scale_id: scaleId || undefined,
-        edition_id: editionId || undefined,
-        is_favourite: favOnly || undefined,
-        sort,
+        sort: 'created_desc',
         limit: 24,
         offset: 0,
       })
@@ -300,19 +267,13 @@ function GaragePage({ onOpen }: { onOpen: (to: string) => void }) {
     return () => {
       alive = false;
     };
-  }, [debouncedQ, dmId, vmId, scaleId, editionId, favOnly, sort]);
+  }, []);
 
   const loadMore = async () => {
     setLoadingMore(true);
     try {
       const res = await guestApi.cars({
-        q: debouncedQ || undefined,
-        diecast_manufacturer_id: dmId || undefined,
-        vehicle_manufacturer_id: vmId || undefined,
-        scale_id: scaleId || undefined,
-        edition_id: editionId || undefined,
-        is_favourite: favOnly || undefined,
-        sort,
+        sort: 'created_desc',
         limit: 24,
         offset: items.length,
       });
@@ -324,16 +285,6 @@ function GaragePage({ onOpen }: { onOpen: (to: string) => void }) {
     } finally {
       setLoadingMore(false);
     }
-  };
-
-  const hasFilters = Boolean(q || dmId || vmId || scaleId || editionId || favOnly);
-  const clearFilters = () => {
-    setQ('');
-    setDmId('');
-    setVmId('');
-    setScaleId('');
-    setEditionId('');
-    setFavOnly(false);
   };
 
   return (
@@ -348,113 +299,6 @@ function GaragePage({ onOpen }: { onOpen: (to: string) => void }) {
               ? `${summary.total_entries.toLocaleString()} unique models · ${summary.total_quantity.toLocaleString()} total cars · Read-only showcase`
               : 'Read-only diecast model car showcase'}
           </p>
-        </div>
-      </div>
-
-      {/* Search & Filter Bar */}
-      <div className="space-y-3 rounded-xl border border-border bg-card p-3 sm:p-4">
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <div className="relative flex-1">
-            <MagnifyingGlass
-              size={15}
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
-            />
-            <input
-              type="search"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="Search models, makes, brands, series…"
-              className="h-9 w-full rounded-md border border-input bg-background pl-9 pr-3 text-base sm:text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
-            />
-          </div>
-          <select
-            value={sort}
-            onChange={(e) => setSort(e.target.value)}
-            aria-label="Sort cars"
-            className="h-9 rounded-md border border-input bg-background px-2.5 text-base sm:text-sm text-foreground"
-          >
-            <option value="created_desc">Recently added</option>
-            <option value="model_asc">Model A–Z</option>
-            <option value="vehicle_mfr_asc">Make A–Z</option>
-            <option value="diecast_mfr_asc">Brand A–Z</option>
-            <option value="release_year_desc">Release year (newest)</option>
-          </select>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={dmId}
-            onChange={(e) => setDmId(e.target.value)}
-            aria-label="Filter by brand"
-            className="h-8 rounded-md border border-input bg-background px-2 text-base sm:text-xs text-foreground"
-          >
-            <option value="">All brands</option>
-            {(summary?.diecast_manufacturers ?? []).map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.name} ({f.car_count})
-              </option>
-            ))}
-          </select>
-          <select
-            value={vmId}
-            onChange={(e) => setVmId(e.target.value)}
-            aria-label="Filter by vehicle make"
-            className="h-8 rounded-md border border-input bg-background px-2 text-base sm:text-xs text-foreground"
-          >
-            <option value="">All makes</option>
-            {(summary?.vehicle_manufacturers ?? []).map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.name} ({f.car_count})
-              </option>
-            ))}
-          </select>
-          <select
-            value={scaleId}
-            onChange={(e) => setScaleId(e.target.value)}
-            aria-label="Filter by scale"
-            className="h-8 rounded-md border border-input bg-background px-2 text-base sm:text-xs text-foreground"
-          >
-            <option value="">All scales</option>
-            {(summary?.scales ?? []).map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.name} ({f.car_count})
-              </option>
-            ))}
-          </select>
-          <select
-            value={editionId}
-            onChange={(e) => setEditionId(e.target.value)}
-            aria-label="Filter by edition"
-            className="h-8 rounded-md border border-input bg-background px-2 text-base sm:text-xs text-foreground"
-          >
-            <option value="">All editions</option>
-            {(summary?.editions ?? []).map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.name} ({f.car_count})
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            onClick={() => setFavOnly((v) => !v)}
-            className={`inline-flex h-8 items-center gap-1 rounded-md border px-2.5 text-xs font-medium cursor-pointer transition-colors ${
-              favOnly
-                ? 'border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-400'
-                : 'border-input bg-background text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            <Heart size={13} weight={favOnly ? 'fill' : 'regular'} />
-            Favourites
-          </button>
-          {hasFilters && (
-            <button
-              type="button"
-              onClick={clearFilters}
-              className="h-8 px-2 text-xs font-medium text-primary hover:underline cursor-pointer"
-            >
-              Clear filters
-            </button>
-          )}
         </div>
       </div>
 
@@ -479,10 +323,7 @@ function GaragePage({ onOpen }: { onOpen: (to: string) => void }) {
       ) : items.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border py-16 text-center">
           <CarProfile size={40} weight="duotone" className="text-muted-foreground/60" />
-          <p className="mt-3 text-sm font-medium text-foreground">No cars found</p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Try clearing your search or filter selection.
-          </p>
+          <p className="mt-3 text-sm font-medium text-foreground">No cars shared yet.</p>
         </div>
       ) : (
         <>
@@ -692,19 +533,6 @@ function CarDetailPage({ carId, onOpen }: { carId: string; onOpen: (to: string) 
               {car.series_name ? ` · ${car.series_name}` : ''}
               {car.release_year ? ` · ${car.release_year}` : ''}
             </p>
-            {car.location_id && car.location_name && (
-              <a
-                href={`/storage/${car.location_id}`}
-                onClick={(e) => {
-                  e.preventDefault();
-                  onOpen(`/storage/${car.location_id}`);
-                }}
-                className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
-              >
-                <MapPin size={13} className="text-brand-track" />
-                {car.location_name}
-              </a>
-            )}
           </div>
 
           {car.tags.length > 0 && (
@@ -809,238 +637,6 @@ function CarDetailPage({ carId, onOpen }: { carId: string; onOpen: (to: string) 
   );
 }
 
-function StoragePage({ onOpen }: { onOpen: (to: string) => void }) {
-  const [locations, setLocations] = useState<PublicLocationSummary[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    guestApi
-      .locations()
-      .then((res) => {
-        if (alive) setLocations(res);
-      })
-      .catch((err: Error) => {
-        if (alive) setError(err.message);
-      })
-      .finally(() => {
-        if (alive) setLoading(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  if (loading) {
-    return <div className="py-12 text-center text-sm text-muted-foreground">Loading displays…</div>;
-  }
-  if (error) {
-    return (
-      <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-300">
-        {error}
-      </div>
-    );
-  }
-
-  return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-foreground">Display Locations</h1>
-        <p className="mt-0.5 text-sm text-muted-foreground">
-          Browse cabinets, shelves, and display cases.
-        </p>
-      </div>
-      {locations.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-border py-16 text-center text-sm text-muted-foreground">
-          No display locations shared yet.
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 sm:gap-4">
-          {locations.map((loc) => {
-            const thumb = resolvePublicMediaUrl(loc.primary_thumb_url);
-            return (
-              <a
-                key={loc.id}
-                href={`/storage/${loc.id}`}
-                onClick={(e) => {
-                  e.preventDefault();
-                  onOpen(`/storage/${loc.id}`);
-                }}
-                className="group overflow-hidden rounded-xl border border-border bg-card transition-all hover:border-primary/40 hover:shadow-sm"
-              >
-                <div className="aspect-[16/9] w-full overflow-hidden bg-muted">
-                  {thumb ? (
-                    <img
-                      src={thumb}
-                      alt={loc.name}
-                      loading="lazy"
-                      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-                    />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center text-muted-foreground/50">
-                      <Archive size={36} weight="duotone" />
-                    </div>
-                  )}
-                </div>
-                <div className="p-3.5">
-                  <p className="truncate font-semibold text-foreground">{loc.name}</p>
-                  <p className="mt-0.5 text-xs capitalize text-muted-foreground">
-                    {loc.location_type.replace(/_/g, ' ')} · {loc.total_car_count} car
-                    {loc.total_car_count === 1 ? '' : 's'}
-                  </p>
-                </div>
-              </a>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function LocationDetailPage({
-  locationId,
-  onOpen,
-}: {
-  locationId: string;
-  onOpen: (to: string) => void;
-}) {
-  const [loc, setLoc] = useState<PublicLocationDetail | null>(null);
-  const [cars, setCars] = useState<PublicCarSummary[]>([]);
-  const [includeSub, setIncludeSub] = useState(true);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    setLoading(true);
-    setError(null);
-    Promise.all([
-      guestApi.location(locationId),
-      guestApi.cars({ location_id: locationId, include_descendants: includeSub, limit: 60 }),
-    ])
-      .then(([l, c]) => {
-        if (!alive) return;
-        setLoc(l);
-        setCars(c.items);
-      })
-      .catch((err: Error) => {
-        if (alive) setError(err.message);
-      })
-      .finally(() => {
-        if (alive) setLoading(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [locationId, includeSub]);
-
-  if (loading) {
-    return <div className="py-12 text-center text-sm text-muted-foreground">Loading location…</div>;
-  }
-  if (error || !loc) {
-    return (
-      <div className="space-y-4 py-12 text-center">
-        <p className="text-sm font-medium">{error ?? 'Location not found'}</p>
-        <button
-          type="button"
-          onClick={() => onOpen('/storage')}
-          className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-4 text-sm font-medium hover:bg-accent cursor-pointer"
-        >
-          <ArrowLeft size={14} />
-          Back to displays
-        </button>
-      </div>
-    );
-  }
-
-  return (
-    <div className="space-y-6">
-      <div className="space-y-1">
-        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-          <a
-            href="/storage"
-            onClick={(e) => {
-              e.preventDefault();
-              onOpen('/storage');
-            }}
-            className="hover:text-foreground"
-          >
-            Displays
-          </a>
-          {loc.ancestors.map((a) => (
-            <span key={a.id} className="inline-flex items-center gap-1.5">
-              <span>/</span>
-              <a
-                href={`/storage/${a.id}`}
-                onClick={(e) => {
-                  e.preventDefault();
-                  onOpen(`/storage/${a.id}`);
-                }}
-                className="hover:text-foreground"
-              >
-                {a.name}
-              </a>
-            </span>
-          ))}
-        </div>
-        <h1 className="text-2xl font-semibold tracking-tight text-foreground">{loc.name}</h1>
-        <p className="text-sm text-muted-foreground">
-          {loc.direct_car_count} direct · {loc.total_car_count} total car
-          {loc.total_car_count === 1 ? '' : 's'}
-          {loc.description ? ` · ${loc.description}` : ''}
-        </p>
-      </div>
-
-      {loc.children.length > 0 && (
-        <div className="flex flex-wrap gap-2">
-          {loc.children.map((ch) => (
-            <a
-              key={ch.id}
-              href={`/storage/${ch.id}`}
-              onClick={(e) => {
-                e.preventDefault();
-                onOpen(`/storage/${ch.id}`);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
-            >
-              <Archive size={13} className="text-brand-track" />
-              {ch.name} ({ch.total_car_count})
-            </a>
-          ))}
-        </div>
-      )}
-
-      <div className="flex items-center justify-between">
-        <h2 className="text-base font-semibold text-foreground">Cars ({cars.length})</h2>
-        {loc.children.length > 0 && (
-          <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
-            <input
-              type="checkbox"
-              checked={includeSub}
-              onChange={(e) => setIncludeSub(e.target.checked)}
-            />
-            Include sub-locations
-          </label>
-        )}
-      </div>
-
-      {cars.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-border py-12 text-center text-sm text-muted-foreground">
-          No cars in this display location.
-        </div>
-      ) : (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 sm:gap-4">
-          {cars.map((car) => (
-            <CarTile key={car.id} car={car} onOpen={onOpen} />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 function LookupRedirect({
   code,
   onOpen,
@@ -1052,7 +648,7 @@ function LookupRedirect({
   useEffect(() => {
     guestApi
       .lookup(code)
-      .then((res) => onOpen(res.url_path, true))
+      .then((res) => onOpen(res.url_path.startsWith('/cars/') ? res.url_path : '/', true))
       .catch((err: Error) => setError(err.message));
   }, [code, onOpen]);
 
@@ -1085,49 +681,17 @@ export function App() {
       />
       <header className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur-sm">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
-          <div className="flex items-center gap-5">
-            <a
-              href="/"
-              onClick={(e) => {
-                e.preventDefault();
-                navigate('/');
-              }}
-              className="flex items-center gap-2 font-semibold tracking-tight text-foreground"
-            >
-              <img src="/favicon.svg" alt="" className="h-7 w-7 rounded-md shrink-0" />
-              <span className="text-sm">Castline Garage</span>
-            </a>
-            <nav className="flex items-center gap-1" aria-label="Guest navigation">
-              <a
-                href="/"
-                onClick={(e) => {
-                  e.preventDefault();
-                  navigate('/');
-                }}
-                className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                  route.page === 'garage' || route.page === 'car'
-                    ? 'bg-accent text-accent-foreground'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                Garage
-              </a>
-              <a
-                href="/storage"
-                onClick={(e) => {
-                  e.preventDefault();
-                  navigate('/storage');
-                }}
-                className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                  route.page === 'storage' || route.page === 'location'
-                    ? 'bg-accent text-accent-foreground'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                Displays
-              </a>
-            </nav>
-          </div>
+          <a
+            href="/"
+            onClick={(e) => {
+              e.preventDefault();
+              navigate('/');
+            }}
+            className="flex items-center gap-2 font-semibold tracking-tight text-foreground"
+          >
+            <img src="/favicon.svg" alt="" className="h-7 w-7 rounded-md shrink-0" />
+            <span className="text-sm">Castline Garage</span>
+          </a>
           <button
             type="button"
             onClick={toggle}
@@ -1142,10 +706,6 @@ export function App() {
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">
         {route.page === 'garage' && <GaragePage onOpen={navigate} />}
         {route.page === 'car' && <CarDetailPage carId={route.carId} onOpen={navigate} />}
-        {route.page === 'storage' && <StoragePage onOpen={navigate} />}
-        {route.page === 'location' && (
-          <LocationDetailPage locationId={route.locationId} onOpen={navigate} />
-        )}
         {route.page === 'lookup' && <LookupRedirect code={route.code} onOpen={navigate} />}
       </main>
 
