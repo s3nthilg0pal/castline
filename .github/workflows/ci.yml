@@ -60,6 +60,7 @@ jobs:
       - name: Check, lint, test, and build Blood API
         working-directory: apps/api
         run: |
+          blood pkg fetch
           blood check
           blood lint
           blood test
@@ -109,7 +110,9 @@ jobs:
       - run: pnpm exec playwright install --with-deps chromium
       - name: Build API binary
         working-directory: apps/api
-        run: blood build -o castline-api
+        run: |
+          blood pkg fetch
+          blood build -o castline-api
       - name: Migrate, seed, start stack, and run Playwright
         env:
           DATABASE_URL: postgres://castline@127.0.0.1:54329/castline_test?sslmode=disable

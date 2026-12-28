@@ -68,6 +68,7 @@ services:
       AUTH_PROXY_URL: ${AUTH_PROXY_URL:-authelia:9091}
       AUTH_PROXY_SECRET: ${AUTH_PROXY_SECRET}
     volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
     networks:

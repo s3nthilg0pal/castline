@@ -24,6 +24,9 @@
   --color-ring: var(--ring);
   --color-sidebar: var(--sidebar);
   --color-sidebar-border: var(--sidebar-border);
+  --color-brand-track: var(--brand-track);
+  --color-brand-flame: var(--brand-flame);
+  --color-brand-gold: var(--brand-gold);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -32,8 +35,64 @@
     ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif;
 }
 
+/* Default palette: Hot Wheels (inspired by shop.mattel.com/pages/hot-wheels) */
 :root {
   --radius: 0.5rem;
+  --background: #f6f8fc;
+  --foreground: #0b1324;
+  --card: #ffffff;
+  --card-foreground: #0b1324;
+  --popover: #ffffff;
+  --popover-foreground: #0b1324;
+  --primary: #0057b8;
+  --primary-foreground: #ffffff;
+  --secondary: #eaf1fc;
+  --secondary-foreground: #0e2a52;
+  --muted: #edf2f8;
+  --muted-foreground: #475569;
+  --accent: #e6f0fd;
+  --accent-foreground: #004494;
+  --destructive: #d91a2a;
+  --destructive-foreground: #ffffff;
+  --border: #d8e2f0;
+  --input: #c9d6e8;
+  --ring: #0057b8;
+  --sidebar: #eff4fb;
+  --sidebar-border: #d5e0f0;
+  --brand-track: #ff5a00;
+  --brand-flame: #e8262b;
+  --brand-gold: #ffb700;
+}
+
+.dark {
+  --background: #0a0f1c;
+  --foreground: #f4f7fc;
+  --card: #11192b;
+  --card-foreground: #f4f7fc;
+  --popover: #141e33;
+  --popover-foreground: #f4f7fc;
+  --primary: #196ee0;
+  --primary-foreground: #ffffff;
+  --secondary: #18253e;
+  --secondary-foreground: #e2ecfa;
+  --muted: #162136;
+  --muted-foreground: #94a3b8;
+  --accent: #172542;
+  --accent-foreground: #93c5fd;
+  --destructive: #dc2636;
+  --destructive-foreground: #ffffff;
+  --border: #22304c;
+  --input: #2a3b5c;
+  --ring: #3b8ff5;
+  --sidebar: #0d1424;
+  --sidebar-border: #1e2c47;
+  --brand-track: #ff620a;
+  --brand-flame: #ef3340;
+  --brand-gold: #ffc21a;
+}
+
+/* Optional neutral palette: Studio (zinc/stone photography catalogue) */
+:root[data-palette='studio'] {
   --background: oklch(0.985 0.002 90);
   --foreground: oklch(0.145 0.004 285);
   --card: oklch(1 0 0);
@@ -55,9 +114,12 @@
   --ring: oklch(0.45 0.01 285);
   --sidebar: oklch(0.972 0.003 90);
   --sidebar-border: oklch(0.91 0.003 90);
+  --brand-track: oklch(0.32 0.006 285);
+  --brand-flame: oklch(0.24 0.005 285);
+  --brand-gold: oklch(0.48 0.008 285);
 }
 
-.dark {
+.dark[data-palette='studio'] {
   --background: oklch(0.13 0.004 285);
   --foreground: oklch(0.96 0.002 90);
   --card: oklch(0.165 0.004 285);
@@ -79,6 +141,9 @@
   --ring: oklch(0.68 0.01 285);
   --sidebar: oklch(0.145 0.004 285);
   --sidebar-border: oklch(0.235 0.005 285);
+  --brand-track: oklch(0.76 0.006 285);
+  --brand-flame: oklch(0.62 0.005 285);
+  --brand-gold: oklch(0.88 0.004 285);
 }
 
 @layer base {

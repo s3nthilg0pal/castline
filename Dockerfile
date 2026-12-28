@@ -27,7 +27,7 @@ WORKDIR /src/apps/api
 COPY apps/api/package.blood apps/api/package.lock ./
 COPY apps/api/src ./src
 
-RUN blood pkg fetch --frozen \
+RUN blood pkg fetch \
     && blood build -o /out/castline-api
 
 # ---------------------------------------------------------------------------
@@ -35,7 +35,7 @@ RUN blood pkg fetch --frozen \
 # ---------------------------------------------------------------------------
 FROM node:26-slim AS web-builder
 
-RUN corepack enable && corepack prepare pnpm@10.34.10 --activate
+RUN npm install -g pnpm@10.34.10
 
 WORKDIR /src
 COPY pnpm-workspace.yaml package.json pnpm-lock.yaml tsconfig.base.json vite.config.ts ./
@@ -81,5 +81,5 @@ ENTRYPOINT ["/usr/local/bin/castline-api"]
 # ---------------------------------------------------------------------------
 FROM caddy:2-alpine AS web
 
-COPY Caddyfile /etc/caddy/Caddyfile
+COPY Caddyfile.spa /etc/caddy/Caddyfile
 COPY --from=web-builder /out/web /srv/web

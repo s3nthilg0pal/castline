@@ -19,13 +19,13 @@ import {
   meQueryOptions,
   settingsQueryOptions,
 } from '@/lib/query-options';
-import { useTheme, type ThemeMode } from '@/hooks/use-theme';
+import { useTheme, type ColorPalette, type ThemeMode } from '@/hooks/use-theme';
 
 const CURRENCIES = ['NZD', 'AUD', 'USD', 'EUR', 'GBP', 'JPY', 'CAD', 'CHF', 'SGD', 'HKD'];
 
 export function SettingsPage() {
   const qc = useQueryClient();
-  const { theme, setTheme } = useTheme();
+  const { theme, setTheme, palette, setPalette } = useTheme();
   const settings = useQuery(settingsQueryOptions());
   const me = useQuery(meQueryOptions());
   const health = useQuery(healthQueryOptions());
@@ -110,33 +110,66 @@ export function SettingsPage() {
         <CardHeader>
           <CardTitle>Appearance</CardTitle>
         </CardHeader>
-        <CardContent className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <Label>Theme</Label>
-            <p className="text-xs text-muted-foreground mt-0.5">
-              Choose light, dark, or match your device setting.
-            </p>
+        <CardContent className="space-y-5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <Label>Theme</Label>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Choose light, dark, or match your device setting.
+              </p>
+            </div>
+            <ToggleGroup
+              type="single"
+              value={theme}
+              onValueChange={(v) => {
+                if (v === 'light' || v === 'dark' || v === 'system') setTheme(v as ThemeMode);
+              }}
+            >
+              <ToggleGroupItem value="light" aria-label="Light theme">
+                <Sun size={14} className="mr-1.5" />
+                Light
+              </ToggleGroupItem>
+              <ToggleGroupItem value="dark" aria-label="Dark theme">
+                <Moon size={14} className="mr-1.5" />
+                Dark
+              </ToggleGroupItem>
+              <ToggleGroupItem value="system" aria-label="System theme">
+                <Monitor size={14} className="mr-1.5" />
+                System
+              </ToggleGroupItem>
+            </ToggleGroup>
           </div>
-          <ToggleGroup
-            type="single"
-            value={theme}
-            onValueChange={(v) => {
-              if (v === 'light' || v === 'dark' || v === 'system') setTheme(v as ThemeMode);
-            }}
-          >
-            <ToggleGroupItem value="light" aria-label="Light theme">
-              <Sun size={14} className="mr-1.5" />
-              Light
-            </ToggleGroupItem>
-            <ToggleGroupItem value="dark" aria-label="Dark theme">
-              <Moon size={14} className="mr-1.5" />
-              Dark
-            </ToggleGroupItem>
-            <ToggleGroupItem value="system" aria-label="System theme">
-              <Monitor size={14} className="mr-1.5" />
-              System
-            </ToggleGroupItem>
-          </ToggleGroup>
+
+          <div className="flex flex-col gap-3 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <Label>Color Palette</Label>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Switch between Hot Wheels racing accents and neutral Studio zinc.
+              </p>
+            </div>
+            <ToggleGroup
+              type="single"
+              value={palette}
+              onValueChange={(v) => {
+                if (v === 'hot-wheels' || v === 'studio') setPalette(v as ColorPalette);
+              }}
+            >
+              <ToggleGroupItem value="hot-wheels" aria-label="Hot Wheels color palette">
+                <span className="mr-1.5 inline-flex items-center -space-x-0.5" aria-hidden="true">
+                  <span className="h-2.5 w-2.5 rounded-full bg-[#0057b8] ring-1 ring-background" />
+                  <span className="h-2.5 w-2.5 rounded-full bg-[#ff5a00] ring-1 ring-background" />
+                </span>
+                Hot Wheels
+              </ToggleGroupItem>
+              <ToggleGroupItem value="studio" aria-label="Studio neutral color palette">
+                <span
+                  className="mr-1.5 inline-block h-2.5 w-2.5 rounded-full bg-zinc-500 ring-1 ring-background"
+                  aria-hidden="true"
+                />
+                Studio
+              </ToggleGroupItem>
+            </ToggleGroup>
+          </div>
         </CardContent>
       </Card>
 

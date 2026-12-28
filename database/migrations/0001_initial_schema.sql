@@ -3,6 +3,32 @@
 
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
+-- PostgreSQL 17 compatibility shim for RFC 9562 uuidv7() (native in PostgreSQL 18+)
+DO $$
+BEGIN
+    IF current_setting('server_version_num')::int < 180000 THEN
+        CREATE OR REPLACE FUNCTION uuidv7() RETURNS uuid
+        LANGUAGE sql VOLATILE AS $fn$
+            WITH ts AS (
+                SELECT overlay(
+                    uuid_send(gen_random_uuid())
+                    placing substring(int8send(floor(extract(epoch from clock_timestamp()) * 1000)::bigint) from 3)
+                    from 1 for 6
+                ) AS b
+            )
+            SELECT encode(
+                set_byte(
+                    set_byte(b, 6, (get_byte(b, 6) & 15) | 112),
+                    8, (get_byte(b, 8) & 63) | 128
+                ),
+                'hex'
+            )::uuid
+            FROM ts;
+        $fn$;
+    END IF;
+END
+$$;
+
 -- Shared updated_at trigger function
 CREATE OR REPLACE FUNCTION set_updated_at()
 RETURNS TRIGGER

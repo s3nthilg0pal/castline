@@ -64,12 +64,19 @@ export function AppShell({ children, onOpenQuickAdd, onOpenCommandPalette }: App
             className={cn(
               'flex items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors',
               active
-                ? 'bg-accent text-foreground'
+                ? cn(
+                    'bg-accent text-accent-foreground',
+                    compact ? 'ring-1 ring-brand-track/50' : 'border-l-2 border-brand-track pl-2.5',
+                  )
                 : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
               compact && 'justify-center px-2',
             )}
           >
-            <Icon size={18} weight={active ? 'fill' : 'regular'} className="shrink-0" />
+            <Icon
+              size={18}
+              weight={active ? 'fill' : 'regular'}
+              className={cn('shrink-0', active && 'text-brand-track')}
+            />
             {!compact && <span className="truncate">{item.label}</span>}
           </Link>
         );
@@ -87,6 +94,10 @@ export function AppShell({ children, onOpenQuickAdd, onOpenCommandPalette }: App
         )}
       >
         <div
+          className="h-[3px] w-full shrink-0 bg-gradient-to-r from-[var(--brand-flame)] via-[var(--brand-track)] to-[var(--brand-gold)]"
+          aria-hidden="true"
+        />
+        <div
           className={cn(
             'flex h-14 items-center border-b border-sidebar-border px-3',
             collapsed ? 'justify-center' : 'justify-between',
@@ -94,9 +105,7 @@ export function AppShell({ children, onOpenQuickAdd, onOpenCommandPalette }: App
         >
           {!collapsed && (
             <Link to="/" className="flex items-center gap-2 font-semibold tracking-tight">
-              <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary text-primary-foreground">
-                <CarProfile size={16} weight="fill" />
-              </span>
+              <img src="/favicon.svg" alt="" className="h-7 w-7 rounded-md shrink-0" />
               <span className="text-sm">Castline</span>
             </Link>
           )}
@@ -166,11 +175,13 @@ export function AppShell({ children, onOpenQuickAdd, onOpenCommandPalette }: App
       {/* Mobile Navigation Drawer */}
       <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
         <SheetContent side="left" className="w-[260px] max-w-[80vw]">
+          <div
+            className="h-[3px] w-full shrink-0 bg-gradient-to-r from-[var(--brand-flame)] via-[var(--brand-track)] to-[var(--brand-gold)]"
+            aria-hidden="true"
+          />
           <SheetHeader>
             <SheetTitle className="flex items-center gap-2">
-              <span className="flex h-6 w-6 items-center justify-center rounded-md bg-primary text-primary-foreground">
-                <CarProfile size={14} weight="fill" />
-              </span>
+              <img src="/favicon.svg" alt="" className="h-6 w-6 rounded-md shrink-0" />
               Castline
             </SheetTitle>
           </SheetHeader>
@@ -204,33 +215,40 @@ export function AppShell({ children, onOpenQuickAdd, onOpenCommandPalette }: App
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Mobile Top Bar */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-border bg-background/95 px-4 backdrop-blur-sm md:hidden">
-          <div className="flex items-center gap-2">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Open menu"
-              onClick={() => setMobileOpen(true)}
-            >
-              <List size={18} />
-            </Button>
-            <Link to="/" className="font-semibold text-sm tracking-tight">
-              Castline
-            </Link>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Open command palette"
-              onClick={onOpenCommandPalette}
-            >
-              <MagnifyingGlass size={16} />
-            </Button>
-            <Button size="sm" onClick={onOpenQuickAdd}>
-              <Plus size={14} weight="bold" />
-              Add
-            </Button>
+        <header className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur-sm md:hidden">
+          <div
+            className="h-[3px] w-full bg-gradient-to-r from-[var(--brand-flame)] via-[var(--brand-track)] to-[var(--brand-gold)]"
+            aria-hidden="true"
+          />
+          <div className="flex h-14 items-center justify-between px-4">
+            <div className="flex items-center gap-2">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Open menu"
+                onClick={() => setMobileOpen(true)}
+              >
+                <List size={18} />
+              </Button>
+              <Link to="/" className="flex items-center gap-2 font-semibold text-sm tracking-tight">
+                <img src="/favicon.svg" alt="" className="h-6 w-6 rounded-md shrink-0" />
+                <span>Castline</span>
+              </Link>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Open command palette"
+                onClick={onOpenCommandPalette}
+              >
+                <MagnifyingGlass size={16} />
+              </Button>
+              <Button size="sm" onClick={onOpenQuickAdd}>
+                <Plus size={14} weight="bold" />
+                Add
+              </Button>
+            </div>
           </div>
         </header>
 

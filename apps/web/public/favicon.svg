@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="hw-track" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#e8262b" />
+      <stop offset="55%" stop-color="#ff5a00" />
+      <stop offset="100%" stop-color="#ffb700" />
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="504" height="504" rx="112" fill="#0a162b" stroke="#196ee0" stroke-width="8" />
+  <g transform="translate(256, 256) scale(1.06) translate(-256, -258)">
+    <!-- Low, wide luxury GT fastback coupe silhouette -->
+    <path
+      fill="#f8fafc"
+      d="M 88 278
+         C 86 266 90 252 99 245
+         C 103 242 108 240 116 239
+         L 124 238
+         C 150 220 184 198 228 197
+         C 246 197 262 199 275 205
+         L 322 232
+         C 358 234 392 240 412 252
+         C 420 257 424 265 424 274
+         C 424 281 419 286 410 286
+         L 98 286
+         C 92 286 89 283 88 278 Z"
+    />
+    <!-- Clean fastback side glasshouse with tangent roof arc -->
+    <path
+      fill="#0a162b"
+      d="M 164 232
+         C 186 216 208 209 230 209
+         C 246 209 258 211 268 215
+         L 297 232 Z"
+    />
+    <!-- Rear wheel well + precision alloy rim -->
+    <circle cx="162" cy="283" r="35" fill="#0a162b" />
+    <circle cx="162" cy="283" r="22" fill="none" stroke="#f8fafc" stroke-width="8" />
+    <circle cx="162" cy="283" r="5.5" fill="#f8fafc" />
+    <!-- Front wheel well + precision alloy rim -->
+    <circle cx="352" cy="283" r="35" fill="#0a162b" />
+    <circle cx="352" cy="283" r="22" fill="none" stroke="#f8fafc" stroke-width="8" />
+    <circle cx="352" cy="283" r="5.5" fill="#f8fafc" />
+    <!-- Hot Wheels flame/track horizontal datum line -->
+    <rect x="88" y="320" width="336" height="9" rx="4.5" fill="url(#hw-track)" />
+  </g>
+</svg>

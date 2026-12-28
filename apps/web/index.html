@@ -3,6 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Personal digital garage for managing a diecast model car collection."
+    />
+    <meta name="theme-color" content="#0057b8" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0a0f1c" media="(prefers-color-scheme: dark)" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Castline" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <title>Castline — Diecast Collection</title>
     <script>
       (function () {
@@ -13,6 +27,8 @@
             (!stored && window.matchMedia('(prefers-color-scheme: dark)').matches) ||
             (stored === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
           if (dark) document.documentElement.classList.add('dark');
+          var pal = localStorage.getItem('castline.palette');
+          document.documentElement.dataset.palette = pal === 'studio' ? 'studio' : 'hot-wheels';
         } catch (e) {}
       })();
     </script>
