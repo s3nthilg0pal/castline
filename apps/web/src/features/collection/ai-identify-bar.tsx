@@ -59,7 +59,7 @@ export function AiIdentifyBar({
     setIdentifying(true);
     setError(null);
     try {
-      const normalized = await normalizeImageForUpload(firstFile);
+      const normalized = await normalizeImageForUpload(firstFile, { maxEdge: 1280, quality: 0.82 });
       const result = await api.cars.identify(normalized, firstFile.name);
       onApply(result);
       toast.success('AI suggestions filled — review before saving');
