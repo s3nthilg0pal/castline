@@ -6,6 +6,7 @@ export const queryKeys = {
   settings: ['settings'] as const,
   ai: {
     status: ['ai', 'status'] as const,
+    models: ['ai', 'models'] as const,
   },
   cars: {
     all: ['cars'] as const,

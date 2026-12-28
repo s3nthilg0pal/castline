@@ -1159,6 +1159,31 @@ components:
         model:
           type: string
           nullable: true
+        base_url:
+          type: string
+          nullable: true
+        using_custom_settings:
+          type: boolean
+
+    AiModelsResponse:
+      type: object
+      required: [enabled, models]
+      properties:
+        enabled:
+          type: boolean
+        base_url:
+          type: string
+          nullable: true
+        current_model:
+          type: string
+          nullable: true
+        models:
+          type: array
+          items:
+            type: string
+        error:
+          type: string
+          nullable: true
 
     CarIdentifyResponse:
       type: object
@@ -1279,7 +1304,14 @@ components:
 
     SettingsResponse:
       type: object
-      required: [defaultCurrency, collectionView, galleryDensity, guestPortalUrl]
+      required:
+        - defaultCurrency
+        - collectionView
+        - galleryDensity
+        - guestPortalUrl
+        - aiBaseUrl
+        - aiModel
+        - aiApiKeyConfigured
       properties:
         defaultCurrency:
           type: string
@@ -1291,6 +1323,12 @@ components:
           enum: [compact, comfortable, large]
         guestPortalUrl:
           type: string
+        aiBaseUrl:
+          type: string
+        aiModel:
+          type: string
+        aiApiKeyConfigured:
+          type: boolean
 
     UpdateSettingsRequest:
       type: object
@@ -1307,6 +1345,15 @@ components:
           enum: [compact, comfortable, large]
           nullable: true
         guestPortalUrl:
+          type: string
+          nullable: true
+        aiBaseUrl:
+          type: string
+          nullable: true
+        aiModel:
+          type: string
+          nullable: true
+        aiApiKey:
           type: string
           nullable: true
 
@@ -2837,6 +2884,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AiStatusResponse'
+
+  /api/ai/models:
+    get:
+      operationId: listAiModels
+      responses:
+        '200':
+          description: Available models from configured OpenAI-compatible AI provider
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiModelsResponse'
 
   /api/cars/identify:
     post:

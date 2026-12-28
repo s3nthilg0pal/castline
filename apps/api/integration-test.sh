@@ -78,9 +78,18 @@ NEW_MFR_CODE="$(curl -sS "${AUTH[@]}" -o /dev/null -w '%{http_code}' -X POST -H 
 [ "$NEW_MFR_CODE" = "201" ]
 [ "$(curl -fsS "${AUTH[@]}" "${BASE}/api/locations" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))")" = "11" ]
 
-echo "[5/12] Testing settings GET & PATCH..."
+echo "[5/12] Testing settings GET & PATCH (including runtime LLM overrides)..."
 curl -fsS "${AUTH[@]}" "${BASE}/api/settings" | grep -q '"defaultCurrency":"NZD"'
 curl -fsS "${AUTH[@]}" -X PATCH -H 'Content-Type: application/json' -d '{"galleryDensity":"large"}' "${BASE}/api/settings" | grep -q '"galleryDensity":"large"'
+curl -fsS "${AUTH[@]}" -X PATCH -H 'Content-Type: application/json' -d '{"aiBaseUrl":"http://127.0.0.1:18099/v1","aiModel":"custom-vision-model","aiApiKey":"test-secret-key"}' "${BASE}/api/settings" | python3 -c "
+import sys, json
+raw = sys.stdin.read()
+assert 'test-secret-key' not in raw, 'secret leaked in settings response!'
+d = json.loads(raw)
+assert d['aiBaseUrl'] == 'http://127.0.0.1:18099/v1' and d['aiModel'] == 'custom-vision-model' and d['aiApiKeyConfigured'] is True, d
+"
+curl -fsS "${AUTH[@]}" "${BASE}/api/ai/status" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['enabled'] is True and d['model']=='custom-vision-model' and d['base_url']=='http://127.0.0.1:18099/v1' and d['using_custom_settings'] is True, d"
+curl -fsS "${AUTH[@]}" -X PATCH -H 'Content-Type: application/json' -d '{"aiBaseUrl":"","aiModel":"","aiApiKey":""}' "${BASE}/api/settings" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['aiBaseUrl']=='' and d['aiModel']=='' and d['aiApiKeyConfigured'] is False, d"
 
 echo "[6/12] Testing car creation (minimal required + validation 422)..."
 [ "$(curl -sS "${AUTH[@]}" -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"vehicle_model":""}' "${BASE}/api/cars")" = "422" ]
@@ -252,6 +261,15 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
+    def do_GET(self):
+        assert self.path == '/v1/models', f'bad GET path {self.path}'
+        assert self.headers.get('Authorization') == 'Bearer test-key'
+        resp = json.dumps({"data": [{"id": "mock-vision-1"}, {"id": "gemma3:4b"}]}).encode('utf-8')
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(resp)))
+        self.end_headers()
+        self.wfile.write(resp)
     def do_POST(self):
         ln = int(self.headers.get('Content-Length', '0'))
         body = json.loads(self.rfile.read(ln).decode('utf-8'))
@@ -294,6 +312,7 @@ for _ in $(seq 1 50); do
   sleep 0.1
 done
 curl -fsS "${AUTH[@]}" "${BASE}/api/ai/status" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['enabled'] is True and d['model']=='mock-vision-1'"
+curl -fsS "${AUTH[@]}" "${BASE}/api/ai/models" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['enabled'] is True and d['models']==['mock-vision-1','gemma3:4b'] and d['error'] is None, d"
 curl -fsS "${AUTH[@]}" -X POST -F "file=@${TMP_PNG};type=image/png" "${BASE}/api/cars/identify" | python3 -c "
 import sys, json
 d = json.load(sys.stdin)

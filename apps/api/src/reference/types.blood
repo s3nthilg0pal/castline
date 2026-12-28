@@ -121,6 +121,9 @@ pub struct SettingsDto {
     pub collectionView: str,
     pub galleryDensity: str,
     pub guestPortalUrl: str,
+    pub aiBaseUrl: str,
+    pub aiModel: str,
+    pub aiApiKeyConfigured: bool,
 }
 
 @derive(std.Json)
@@ -129,4 +132,7 @@ pub struct UpdateSettingsReq {
     pub collectionView: Option<str> = .None,
     pub galleryDensity: Option<str> = .None,
     pub guestPortalUrl: Option<str> = .None,
+    pub aiBaseUrl: Option<str> = .None,
+    pub aiModel: Option<str> = .None,
+    pub aiApiKey: Option<str> = .None,
 }

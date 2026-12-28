@@ -239,6 +239,9 @@ fn load_settings() -> SettingsDto needs { sql.Db } fails { sql.Error } {
     let view = "gallery"
     let density = "comfortable"
     let guest_url = ""
+    let ai_base_url = ""
+    let ai_model = ""
+    let ai_api_key = ""
     for i in 0..rows.len() {
         let .Some(r) = rows.get_view(i) else { continue }
         let decoded = std.json.decode<str>(r.value) catch { std.json.Bad { .. } => continue }
@@ -250,6 +253,12 @@ fn load_settings() -> SettingsDto needs { sql.Db } fails { sql.Error } {
             density = decoded
         } else if r.key == "guestPortalUrl" {
             guest_url = decoded
+        } else if r.key == "aiBaseUrl" {
+            ai_base_url = decoded
+        } else if r.key == "aiModel" {
+            ai_model = decoded
+        } else if r.key == "aiApiKey" {
+            ai_api_key = decoded
         }
     }
     SettingsDto {
@@ -257,10 +266,13 @@ fn load_settings() -> SettingsDto needs { sql.Db } fails { sql.Error } {
         collectionView: view,
         galleryDensity: density,
         guestPortalUrl: guest_url,
+        aiBaseUrl: ai_base_url,
+        aiModel: ai_model,
+        aiApiKeyConfigured: !ai_api_key.trim().is_empty(),
     }
 }
 
-fn normalize_guest_portal_url(raw: str) -> Option<str> {
+fn normalize_optional_http_url(raw: str) -> Option<str> {
     let t = raw.trim()
     if t.is_empty() {
         return .Some("")
@@ -299,9 +311,36 @@ pub fn handle_update_settings(req: http.Request, req_id: str) -> http.Response n
         }
     }
     let guest_norm_opt: Option<str> = match body.guestPortalUrl {
-        .Some(raw) => match normalize_guest_portal_url(raw) {
+        .Some(raw) => match normalize_optional_http_url(raw) {
             .Some(u) => .Some(u),
             .None => return json_error(422, "validation_error", "guestPortalUrl must be empty or start with http:// or https://", req_id),
+        },
+        .None => .None,
+    }
+    let ai_url_norm_opt: Option<str> = match body.aiBaseUrl {
+        .Some(raw) => match normalize_optional_http_url(raw) {
+            .Some(u) => .Some(u),
+            .None => return json_error(422, "validation_error", "aiBaseUrl must be empty or start with http:// or https://", req_id),
+        },
+        .None => .None,
+    }
+    let ai_model_norm_opt: Option<str> = match body.aiModel {
+        .Some(raw) => {
+            let t = raw.trim()
+            if t.len() > 200u64 {
+                return json_error(422, "validation_error", "aiModel must be 200 characters or fewer", req_id)
+            }
+            .Some(t.clone())
+        },
+        .None => .None,
+    }
+    let ai_key_norm_opt: Option<str> = match body.aiApiKey {
+        .Some(raw) => {
+            let t = raw.trim()
+            if t.len() > 512u64 {
+                return json_error(422, "validation_error", "aiApiKey must be 512 characters or fewer", req_id)
+            }
+            .Some(t.clone())
         },
         .None => .None,
     }
@@ -321,6 +360,18 @@ pub fn handle_update_settings(req: http.Request, req_id: str) -> http.Response n
         if guest_norm_opt is .Some(gu) {
             let encoded = std.json.encode(gu.clone())
             let _ = tx.exec(sql"INSERT INTO settings (key, value) VALUES ('guestPortalUrl', CAST($encoded AS jsonb)) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")?
+        }
+        if ai_url_norm_opt is .Some(au) {
+            let encoded = std.json.encode(au.clone())
+            let _ = tx.exec(sql"INSERT INTO settings (key, value) VALUES ('aiBaseUrl', CAST($encoded AS jsonb)) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")?
+        }
+        if ai_model_norm_opt is .Some(am) {
+            let encoded = std.json.encode(am.clone())
+            let _ = tx.exec(sql"INSERT INTO settings (key, value) VALUES ('aiModel', CAST($encoded AS jsonb)) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")?
+        }
+        if ai_key_norm_opt is .Some(ak) {
+            let encoded = std.json.encode(ak.clone())
+            let _ = tx.exec(sql"INSERT INTO settings (key, value) VALUES ('aiApiKey', CAST($encoded AS jsonb)) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")?
         }
         provide { sql.InTx(tx.id()) } {
             load_settings()?

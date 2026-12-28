@@ -6,6 +6,27 @@ namespace castline_api
 pub struct AiStatusDto {
     pub enabled: bool,
     pub model: Option<str>,
+    pub base_url: Option<str>,
+    pub using_custom_settings: bool,
+}
+
+@derive(std.Json)
+pub struct OpenAiModelItem {
+    pub id: str = "",
+}
+
+@derive(std.Json)
+pub struct OpenAiModelsEnvelope {
+    pub data: Vec<OpenAiModelItem> = [],
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct AiModelsResponseDto {
+    pub enabled: bool,
+    pub base_url: Option<str>,
+    pub current_model: Option<str>,
+    pub models: Vec<str>,
+    pub error: Option<str>,
 }
 
 @derive(std.Json)

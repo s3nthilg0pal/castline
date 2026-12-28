@@ -1,7 +1,16 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowSquareOut, Monitor, Moon, Sun } from '@phosphor-icons/react';
+import {
+  ArrowsClockwise,
+  ArrowSquareOut,
+  Key,
+  Monitor,
+  Moon,
+  Sparkle,
+  Sun,
+} from '@phosphor-icons/react';
 import { toast } from 'sonner';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -17,6 +26,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { api } from '@/lib/api';
 import { queryKeys } from '@/lib/query-keys';
 import {
+  aiModelsQueryOptions,
   aiStatusQueryOptions,
   healthQueryOptions,
   meQueryOptions,
@@ -26,6 +36,17 @@ import { useTheme, type ColorPalette, type ThemeMode } from '@/hooks/use-theme';
 
 const CURRENCIES = ['NZD', 'AUD', 'USD', 'EUR', 'GBP', 'JPY', 'CAD', 'CHF', 'SGD', 'HKD'];
 
+const AI_PRESETS = [
+  { label: 'Server default', baseUrl: '', model: '' },
+  { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' },
+  {
+    label: 'OpenRouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    model: 'google/gemini-2.5-flash',
+  },
+  { label: 'Ollama Cloud', baseUrl: 'https://ollama.com/v1', model: 'gemma4:cloud' },
+] as const;
+
 export function SettingsPage() {
   const qc = useQueryClient();
   const { theme, setTheme, palette, setPalette } = useTheme();
@@ -33,20 +54,53 @@ export function SettingsPage() {
   const me = useQuery(meQueryOptions());
   const health = useQuery(healthQueryOptions());
   const aiStatus = useQuery(aiStatusQueryOptions());
+  const aiModels = useQuery(aiModelsQueryOptions());
   const [guestUrl, setGuestUrl] = useState('');
+  const [aiBaseUrl, setAiBaseUrl] = useState('');
+  const [aiModel, setAiModel] = useState('');
+  const [aiApiKey, setAiApiKey] = useState('');
 
   useEffect(() => {
     setGuestUrl(settings.data?.guestPortalUrl ?? '');
   }, [settings.data?.guestPortalUrl]);
 
+  useEffect(() => {
+    setAiBaseUrl(settings.data?.aiBaseUrl ?? '');
+    setAiModel(settings.data?.aiModel ?? '');
+  }, [settings.data?.aiBaseUrl, settings.data?.aiModel]);
+
   const updateSettings = useMutation({
     mutationFn: api.settings.update,
     onSuccess: (updated) => {
       qc.setQueryData(queryKeys.settings, updated);
+      void qc.invalidateQueries({ queryKey: queryKeys.ai.status });
+      void qc.invalidateQueries({ queryKey: queryKeys.ai.models });
       toast.success('Preferences saved');
     },
     onError: (err: Error) => toast.error(err.message),
   });
+
+  const handleSaveAi = () => {
+    const payload: { aiBaseUrl: string; aiModel: string; aiApiKey?: string } = {
+      aiBaseUrl: aiBaseUrl.trim(),
+      aiModel: aiModel.trim(),
+    };
+    if (aiApiKey.trim()) {
+      payload.aiApiKey = aiApiKey.trim();
+    }
+    updateSettings.mutate(payload, {
+      onSuccess: () => setAiApiKey(''),
+    });
+  };
+
+  const handleResetAi = () => {
+    setAiBaseUrl('');
+    setAiModel('');
+    setAiApiKey('');
+    updateSettings.mutate({ aiBaseUrl: '', aiModel: '', aiApiKey: '' });
+  };
+
+  const discoveredModels = aiModels.data?.models ?? [];
 
   return (
     <div className="mx-auto max-w-3xl space-y-6 px-4 py-6 sm:px-6 lg:px-8">
@@ -179,6 +233,162 @@ export function SettingsPage() {
       </Card>
 
       <Card>
+        <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0">
+          <CardTitle className="flex items-center gap-2">
+            <Sparkle size={16} weight="duotone" className="text-primary" />
+            AI Vision / LLM
+          </CardTitle>
+          {aiStatus.data?.enabled ? (
+            <Badge variant="outline" className="text-[11px] font-medium">
+              {aiStatus.data.using_custom_settings ? 'Custom override' : 'Server default'}
+            </Badge>
+          ) : (
+            <Badge variant="secondary" className="text-[11px]">
+              Disabled
+            </Badge>
+          )}
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="space-y-1.5">
+            <Label>Quick Presets</Label>
+            <div className="flex flex-wrap gap-1.5">
+              {AI_PRESETS.map((preset) => (
+                <Button
+                  key={preset.label}
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs"
+                  onClick={() => {
+                    setAiBaseUrl(preset.baseUrl);
+                    setAiModel(preset.model);
+                  }}
+                >
+                  {preset.label}
+                </Button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="ai-base-url">API Base URL</Label>
+            <Input
+              id="ai-base-url"
+              type="url"
+              placeholder={aiStatus.data?.base_url ?? 'https://api.openai.com/v1'}
+              value={aiBaseUrl}
+              onChange={(e) => setAiBaseUrl(e.target.value)}
+            />
+            <p className="text-xs text-muted-foreground">
+              Any OpenAI-compatible <code>/v1</code> endpoint. Leave blank to inherit the server
+              default.
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="ai-model">Model</Label>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 text-xs"
+                disabled={aiModels.isFetching}
+                onClick={() => void aiModels.refetch()}
+              >
+                <ArrowsClockwise size={13} className={aiModels.isFetching ? 'animate-spin' : ''} />
+                Refresh models
+              </Button>
+            </div>
+            <Input
+              id="ai-model"
+              placeholder={aiStatus.data?.model ?? 'e.g. gemma3:4b or gpt-4.1-mini'}
+              value={aiModel}
+              onChange={(e) => setAiModel(e.target.value)}
+            />
+            {discoveredModels.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {discoveredModels.map((m) => {
+                  const isActive = (aiModel.trim() || aiStatus.data?.model || '') === m;
+                  return (
+                    <Button
+                      key={m}
+                      type="button"
+                      size="sm"
+                      variant={isActive ? 'default' : 'outline'}
+                      className="h-7 font-mono text-[11px]"
+                      onClick={() => {
+                        setAiModel(m);
+                        updateSettings.mutate({ aiModel: m });
+                      }}
+                    >
+                      {m}
+                    </Button>
+                  );
+                })}
+              </div>
+            )}
+            {aiModels.data?.error && (
+              <p className="text-xs text-amber-600 dark:text-amber-400">{aiModels.data.error}</p>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="ai-api-key" className="flex items-center gap-1.5">
+                <Key size={13} />
+                API Key
+              </Label>
+              {settings.data?.aiApiKeyConfigured && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 text-xs text-muted-foreground"
+                  disabled={updateSettings.isPending}
+                  onClick={() => updateSettings.mutate({ aiApiKey: '' })}
+                >
+                  Clear custom key
+                </Button>
+              )}
+            </div>
+            <Input
+              id="ai-api-key"
+              type="password"
+              autoComplete="new-password"
+              placeholder={
+                settings.data?.aiApiKeyConfigured
+                  ? 'Custom key saved — enter a new key to replace'
+                  : 'Leave blank to use server key (or none for local Ollama)'
+              }
+              value={aiApiKey}
+              onChange={(e) => setAiApiKey(e.target.value)}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={updateSettings.isPending}
+              onClick={handleResetAi}
+            >
+              Reset to server defaults
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={updateSettings.isPending}
+              onClick={handleSaveAi}
+            >
+              Save AI Settings
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
         <CardHeader>
           <CardTitle>Guest Portal & QR Sharing</CardTitle>
         </CardHeader>
@@ -244,7 +454,7 @@ export function SettingsPage() {
             <span className="truncate text-xs font-medium text-foreground">
               {aiStatus.data?.enabled
                 ? `Enabled${aiStatus.data.model ? ` (${aiStatus.data.model})` : ''}`
-                : 'Not configured (set AI_BASE_URL)'}
+                : 'Not configured'}
             </span>
           </div>
         </CardContent>

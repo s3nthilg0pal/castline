@@ -41,6 +41,7 @@ export type CreateLocationRequest = components['schemas']['CreateLocationRequest
 export type UpdateLocationRequest = components['schemas']['UpdateLocationRequest'];
 export type QrPayload = components['schemas']['QrPayload'];
 export type AiStatusResponse = components['schemas']['AiStatusResponse'];
+export type AiModelsResponse = components['schemas']['AiModelsResponse'];
 export type CarIdentifyResponse = components['schemas']['CarIdentifyResponse'];
 export type WikiSearchItem = components['schemas']['WikiSearchItem'];
 export type WikiSearchResponse = components['schemas']['WikiSearchResponse'];
@@ -227,6 +228,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
 
     ai: {
       status: () => request<AiStatusResponse>('/api/ai/status'),
+      models: () => request<AiModelsResponse>('/api/ai/models'),
     },
 
     wiki: {

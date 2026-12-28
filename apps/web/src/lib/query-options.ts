@@ -37,6 +37,14 @@ export const aiStatusQueryOptions = () =>
     staleTime: 5 * 60_000,
   });
 
+export const aiModelsQueryOptions = () =>
+  queryOptions({
+    queryKey: queryKeys.ai.models,
+    queryFn: () => api.ai.models(),
+    staleTime: 60_000,
+    retry: false,
+  });
+
 export const carsInfiniteQueryOptions = (params: Omit<ListCarsParams, 'offset'>) => {
   const limit = params.limit ?? CARS_PAGE_SIZE;
   return infiniteQueryOptions({

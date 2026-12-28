@@ -98,7 +98,7 @@ export function AiIdentifyBar({
               ? 'Identifying model & reading packaging…'
               : isEnabled
                 ? `Extract car details from ${files[0]?.name ?? 'photo'}${aiStatus.data?.model ? ` (${aiStatus.data.model})` : ''}`
-                : 'AI identification not configured (set AI_BASE_URL on server)'}
+                : 'AI identification not configured — configure a provider in Settings'}
           </span>
         </div>
 
@@ -111,7 +111,7 @@ export function AiIdentifyBar({
           title={
             isEnabled
               ? 'Analyze the first uploaded photo with AI and prefill the form'
-              : 'Configure AI_BASE_URL on the backend to enable AI photo identification'
+              : 'Configure an AI provider in Settings to enable photo identification'
           }
         >
           <Sparkle size={14} weight={identifying ? 'regular' : 'fill'} />

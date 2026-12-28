@@ -124,6 +124,7 @@ pub fn endpoints(max_upload_bytes: u64) -> Vec<http.Endpoint> {
         http.Endpoint { method: .Options, path: "/api/public/locations", summary: "CORS preflight", status: 204 },
         http.Endpoint { method: .Options, path: "/api/public/locations/{id}", summary: "CORS preflight", status: 204 },
         http.Endpoint { method: .Options, path: "/api/public/lookup/{code}", summary: "CORS preflight", status: 204 },
+        http.Endpoint { method: .Get, path: "/api/ai/models", summary: "List available models from configured AI provider", status: 200 },
     ]
 }
 
@@ -267,10 +268,11 @@ pub layer CastlineApp(cfg: AppConfig, limiter: std.sync.Shared<std.sync.Mutex<Ra
                 74u32 => handle_location_qr(req, req_id),
                 75u32 => handle_car_qr(req, req_id),
                 76u32 => handle_lookup_code(req, req_id),
-                77u32 => handle_ai_status(cfg),
+                77u32 => handle_ai_status(cfg, req_id),
                 78u32 => handle_identify_car(req, cfg, req_id),
                 79u32 => handle_hotwheels_wiki_search(req, req_id),
                 80u32 => handle_matchbox_wiki_search(req, req_id),
+                97u32 => handle_ai_models(cfg, req_id),
                 _ => json_error(404, "not_found", "route not found", req_id),
             }
         }
@@ -304,7 +306,7 @@ pub fn main() -> u8 {
                         drain_ms: 5000,
                     }
                     let fetch_cfg = http.ClientFetchConfig {
-                        allow_http: cfg.ai_base_url.starts_with("http://"),
+                        allow_http: cfg.ai_allow_private_urls || cfg.ai_base_url.starts_with("http://"),
                         allow_private_ips: cfg.ai_allow_private_urls || cfg.ai_base_url.starts_with("http://"),
                     }
                     let limiter = new_rate_limiter()

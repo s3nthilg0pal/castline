@@ -409,15 +409,172 @@ pub fn handle_matchbox_wiki_search(req: http.Request, req_id: str) -> http.Respo
     handle_fandom_wiki_search(req, "matchbox.fandom.com", req_id)
 }
 
-pub fn handle_ai_status(cfg: AppConfig) -> http.Response {
-    let enabled = !cfg.ai_base_url.is_empty()
-    let model_opt: Option<str> = if enabled { .Some(cfg.ai_model.clone()) } else { .None }
-    http.Response.json(200, AiStatusDto { enabled: enabled, model: model_opt })
+struct EffectiveAiConfig {
+    pub base_url: str,
+    pub model: str,
+    pub api_key: str,
+    pub using_custom_settings: bool,
+}
+
+fn trim_url_trailing_slashes(s: str) -> str {
+    let t = s.trim()
+    let end = t.len()
+    while end > 0 && t.byte(end - 1) == '/' {
+        end -= 1
+    }
+    if end == t.len() { t } else { t[0..end].clone() }
+}
+
+fn resolve_effective_ai_config(cfg: AppConfig) -> EffectiveAiConfig needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT key, value::text AS value FROM settings WHERE key IN ('aiBaseUrl', 'aiModel', 'aiApiKey')".query_as<SettingRow>()?
+    let db_url = ""
+    let db_model = ""
+    let db_key = ""
+    for i in 0..rows.len() {
+        let .Some(r) = rows.get_view(i) else { continue }
+        let decoded = std.json.decode<str>(r.value) catch { std.json.Bad { .. } => continue }
+        if r.key == "aiBaseUrl" {
+            db_url = trim_url_trailing_slashes(decoded)
+        } else if r.key == "aiModel" {
+            db_model = decoded.trim()
+        } else if r.key == "aiApiKey" {
+            db_key = decoded.trim()
+        }
+    }
+    let has_custom = !db_url.is_empty() || !db_model.is_empty() || !db_key.is_empty()
+    let eff_url = if !db_url.is_empty() { db_url } else { cfg.ai_base_url.clone() }
+    let eff_model = if !db_model.is_empty() { db_model } else { cfg.ai_model.clone() }
+    let eff_key = if !db_key.is_empty() { db_key } else { cfg.ai_api_key.clone() }
+    EffectiveAiConfig {
+        base_url: eff_url,
+        model: eff_model,
+        api_key: eff_key,
+        using_custom_settings: has_custom,
+    }
+}
+
+pub fn handle_ai_status(cfg: AppConfig, req_id: str) -> http.Response needs { sql.Db } {
+    let eff = resolve_effective_ai_config(cfg) catch { err => return map_sql_error(err, req_id) }
+    let enabled = !eff.base_url.is_empty()
+    let model_opt: Option<str> = if enabled { .Some(eff.model) } else { .None }
+    let url_opt: Option<str> = if enabled { .Some(eff.base_url) } else { .None }
+    http.Response.json(200, AiStatusDto {
+        enabled: enabled,
+        model: model_opt,
+        base_url: url_opt,
+        using_custom_settings: eff.using_custom_settings,
+    })
+}
+
+pub fn handle_ai_models(cfg: AppConfig, req_id: str) -> http.Response needs { sql.Db, http.Client } {
+    let eff = resolve_effective_ai_config(cfg) catch { err => return map_sql_error(err, req_id) }
+    if eff.base_url.is_empty() {
+        return http.Response.json(200, AiModelsResponseDto {
+            enabled: false,
+            base_url: .None,
+            current_model: .None,
+            models: [],
+            error: .None,
+        })
+    }
+    let models_url = "${eff.base_url}/models"
+    let base_req = http.ClientRequest.get(models_url)
+        .with_timeout(http.ClientTimeout {
+            connect_ms: 4_000u64,
+            headers_ms: 8_000u64,
+            total_ms: 8_000u64,
+            idle_ms: 8_000u64,
+        })
+        .with_max_response_bytes(1_048_576u64)
+
+    let client_req = if !eff.api_key.is_empty() {
+        base_req.with_bearer(eff.api_key) catch {
+            err => return http.Response.json(200, AiModelsResponseDto {
+                enabled: true,
+                base_url: .Some(eff.base_url),
+                current_model: .Some(eff.model),
+                models: [],
+                error: .Some("Invalid API key header format: ${std.text.show(err)}"),
+            }),
+        }
+    } else {
+        base_req
+    }
+
+    let resp = http.Client.execute(client_req) catch {
+        err => return http.Response.json(200, AiModelsResponseDto {
+            enabled: true,
+            base_url: .Some(eff.base_url),
+            current_model: .Some(eff.model),
+            models: [],
+            error: .Some("Failed to fetch models: ${err.describe()}"),
+        }),
+    }
+    if resp.status < 200u16 || resp.status >= 300u16 {
+        let detail: Option<str> = try {
+            extract_provider_error_detail(resp.text()?)
+        } catch {
+            err => .Some("unreadable error body: ${err.describe()}"),
+        }
+        let msg = match detail {
+            .Some(d) => "Provider returned HTTP ${resp.status} from /models: $d",
+            .None => "Provider returned HTTP ${resp.status} from /models",
+        }
+        return http.Response.json(200, AiModelsResponseDto {
+            enabled: true,
+            base_url: .Some(eff.base_url),
+            current_model: .Some(eff.model),
+            models: [],
+            error: .Some(msg),
+        })
+    }
+
+    let env = resp.json<OpenAiModelsEnvelope>() catch {
+        err => return http.Response.json(200, AiModelsResponseDto {
+            enabled: true,
+            base_url: .Some(eff.base_url),
+            current_model: .Some(eff.model),
+            models: [],
+            error: .Some("Provider returned invalid /models JSON: ${err.describe()}"),
+        }),
+    }
+
+    let models: Vec<str> = []
+    for i in 0..env.data.len() {
+        if models.len() >= 200u64 {
+            break
+        }
+        let .Some(item) = env.data.get_view(i) else { continue }
+        let mid = item.id.trim()
+        if mid.is_empty() {
+            continue
+        }
+        let seen = false
+        for j in 0..models.len() {
+            let .Some(existing) = models.get_view(j) else { continue }
+            if existing == mid {
+                seen = true
+                break
+            }
+        }
+        if !seen {
+            models.push(mid.clone())
+        }
+    }
+
+    http.Response.json(200, AiModelsResponseDto {
+        enabled: true,
+        base_url: .Some(eff.base_url),
+        current_model: .Some(eff.model),
+        models: models,
+        error: .None,
+    })
 }
 
 pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> http.Response needs { sql.Db, http.Client } {
-    if cfg.ai_base_url.is_empty() {
-        return json_error(503, "ai_not_configured", "AI photo identification is not configured on the server (set AI_BASE_URL).", req_id)
+    let eff = resolve_effective_ai_config(cfg) catch { err => return map_sql_error(err, req_id) }
+    if eff.base_url.is_empty() {
+        return json_error(503, "ai_not_configured", "AI photo identification is not configured. Set a provider in Settings or configure AI_BASE_URL.", req_id)
     }
 
     let ct = req.header("Content-Type") ?? ""
@@ -448,8 +605,8 @@ pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> ht
 
     let b64 = std.enc.base64_str(resized.view_of(), .Standard)
     let data_uri = "data:image/jpeg;base64,$b64"
-    let payload = build_openai_vision_payload(cfg.ai_model, data_uri)
-    let endpoint = "${cfg.ai_base_url}/chat/completions"
+    let payload = build_openai_vision_payload(eff.model, data_uri)
+    let endpoint = "${eff.base_url}/chat/completions"
 
     let base_req = http.ClientRequest.post(endpoint)
         .with_json_body(payload)
@@ -461,9 +618,9 @@ pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> ht
         })
         .with_max_response_bytes(AI_MAX_RESPONSE_BYTES)
 
-    let client_req = if !cfg.ai_api_key.is_empty() {
-        base_req.with_bearer(cfg.ai_api_key) catch {
-            err => return json_error(500, "ai_config_error", "invalid AI_API_KEY header format: ${std.text.show(err)}", req_id),
+    let client_req = if !eff.api_key.is_empty() {
+        base_req.with_bearer(eff.api_key) catch {
+            err => return json_error(500, "ai_config_error", "invalid API key header format: ${std.text.show(err)}", req_id),
         }
     } else {
         base_req
@@ -617,7 +774,7 @@ pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> ht
         matched_series_id: matched_series_id,
         matched_edition_id: matched_edition_id,
         matched_category_id: matched_category_id,
-        model_used: cfg.ai_model.clone(),
+        model_used: eff.model,
         wiki_url: wiki_url_opt,
         wiki_title: wiki_title_opt,
     })

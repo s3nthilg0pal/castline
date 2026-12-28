@@ -864,6 +864,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ai/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listAiModels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cars/identify": {
         parameters: {
             query?: never;
@@ -1360,6 +1376,15 @@ export interface components {
         AiStatusResponse: {
             enabled: boolean;
             model?: string | null;
+            base_url?: string | null;
+            using_custom_settings?: boolean;
+        };
+        AiModelsResponse: {
+            enabled: boolean;
+            base_url?: string | null;
+            current_model?: string | null;
+            models: string[];
+            error?: string | null;
         };
         CarIdentifyResponse: {
             vehicle_manufacturer?: string | null;
@@ -1413,6 +1438,9 @@ export interface components {
             /** @enum {string} */
             galleryDensity: "compact" | "comfortable" | "large";
             guestPortalUrl: string;
+            aiBaseUrl: string;
+            aiModel: string;
+            aiApiKeyConfigured: boolean;
         };
         UpdateSettingsRequest: {
             defaultCurrency?: string | null;
@@ -1421,6 +1449,9 @@ export interface components {
             /** @enum {string|null} */
             galleryDensity?: "compact" | "comfortable" | "large" | null;
             guestPortalUrl?: string | null;
+            aiBaseUrl?: string | null;
+            aiModel?: string | null;
+            aiApiKey?: string | null;
         };
         /** @enum {string} */
         CustomAttributeType: "text" | "number" | "boolean" | "date" | "single_select" | "multi_select";
@@ -3494,6 +3525,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AiStatusResponse"];
+                };
+            };
+        };
+    };
+    listAiModels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Available models from configured OpenAI-compatible AI provider */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiModelsResponse"];
                 };
             };
         };
