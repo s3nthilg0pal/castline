@@ -35,7 +35,7 @@ export function CommandDialog({
 }: CommandDialogProps) {
   return (
     <Dialog {...props}>
-      <DialogContent className="overflow-hidden p-0 max-w-xl gap-0" hideClose>
+      <DialogContent className="overflow-hidden p-0 max-w-xl gap-0 max-h-[85dvh]" hideClose>
         <DialogTitle className="sr-only">{title}</DialogTitle>
         <DialogDescription className="sr-only">{description}</DialogDescription>
         <Command
@@ -53,12 +53,12 @@ export const CommandInput = React.forwardRef<
   React.ComponentRef<typeof CommandPrimitive.Input>,
   React.ComponentPropsWithoutRef<typeof CommandPrimitive.Input>
 >(({ className, ...props }, ref) => (
-  <div className="flex items-center border-b border-border px-3" cmdk-input-wrapper="">
+  <div className="flex min-w-0 items-center border-b border-border px-3" cmdk-input-wrapper="">
     <MagnifyingGlass size={16} className="mr-2 shrink-0 text-muted-foreground" />
     <CommandPrimitive.Input
       ref={ref}
       className={cn(
-        'flex h-11 w-full rounded-md bg-transparent py-3 text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50',
+        'flex h-11 w-full min-w-0 rounded-md bg-transparent py-3 text-base md:text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50',
         className,
       )}
       {...props}
@@ -73,7 +73,7 @@ export const CommandList = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <CommandPrimitive.List
     ref={ref}
-    className={cn('max-h-[380px] overflow-y-auto overflow-x-hidden py-1', className)}
+    className={cn('max-h-[min(380px,55dvh)] overflow-y-auto overflow-x-hidden py-1', className)}
     {...props}
   />
 ));
@@ -125,7 +125,7 @@ export const CommandItem = React.forwardRef<
   <CommandPrimitive.Item
     ref={ref}
     className={cn(
-      'relative flex cursor-pointer select-none items-center gap-2 rounded-md px-2.5 py-2 text-sm outline-none data-[disabled=true]:pointer-events-none data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground data-[disabled=true]:opacity-50',
+      'relative flex min-w-0 max-w-full cursor-pointer select-none items-center gap-2 overflow-hidden rounded-md px-2.5 py-2 text-sm outline-none data-[disabled=true]:pointer-events-none data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground data-[disabled=true]:opacity-50',
       className,
     )}
     {...props}
@@ -136,7 +136,10 @@ CommandItem.displayName = CommandPrimitive.Item.displayName;
 export function CommandShortcut({ className, ...props }: React.HTMLAttributes<HTMLSpanElement>) {
   return (
     <span
-      className={cn('ml-auto text-[11px] tracking-widest text-muted-foreground', className)}
+      className={cn(
+        'ml-auto hidden shrink-0 text-[11px] tracking-widest text-muted-foreground sm:inline',
+        className,
+      )}
       {...props}
     />
   );

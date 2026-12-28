@@ -364,14 +364,14 @@ function GaragePage({ onOpen }: { onOpen: (to: string) => void }) {
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder="Search models, makes, brands, series…"
-              className="h-9 w-full rounded-md border border-input bg-background pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+              className="h-9 w-full rounded-md border border-input bg-background pl-9 pr-3 text-base sm:text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
             />
           </div>
           <select
             value={sort}
             onChange={(e) => setSort(e.target.value)}
             aria-label="Sort cars"
-            className="h-9 rounded-md border border-input bg-background px-2.5 text-sm text-foreground"
+            className="h-9 rounded-md border border-input bg-background px-2.5 text-base sm:text-sm text-foreground"
           >
             <option value="created_desc">Recently added</option>
             <option value="model_asc">Model A–Z</option>
@@ -386,7 +386,7 @@ function GaragePage({ onOpen }: { onOpen: (to: string) => void }) {
             value={dmId}
             onChange={(e) => setDmId(e.target.value)}
             aria-label="Filter by brand"
-            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+            className="h-8 rounded-md border border-input bg-background px-2 text-base sm:text-xs text-foreground"
           >
             <option value="">All brands</option>
             {(summary?.diecast_manufacturers ?? []).map((f) => (
@@ -399,7 +399,7 @@ function GaragePage({ onOpen }: { onOpen: (to: string) => void }) {
             value={vmId}
             onChange={(e) => setVmId(e.target.value)}
             aria-label="Filter by vehicle make"
-            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+            className="h-8 rounded-md border border-input bg-background px-2 text-base sm:text-xs text-foreground"
           >
             <option value="">All makes</option>
             {(summary?.vehicle_manufacturers ?? []).map((f) => (
@@ -412,7 +412,7 @@ function GaragePage({ onOpen }: { onOpen: (to: string) => void }) {
             value={scaleId}
             onChange={(e) => setScaleId(e.target.value)}
             aria-label="Filter by scale"
-            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+            className="h-8 rounded-md border border-input bg-background px-2 text-base sm:text-xs text-foreground"
           >
             <option value="">All scales</option>
             {(summary?.scales ?? []).map((f) => (
@@ -425,7 +425,7 @@ function GaragePage({ onOpen }: { onOpen: (to: string) => void }) {
             value={editionId}
             onChange={(e) => setEditionId(e.target.value)}
             aria-label="Filter by edition"
-            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+            className="h-8 rounded-md border border-input bg-background px-2 text-base sm:text-xs text-foreground"
           >
             <option value="">All editions</option>
             {(summary?.editions ?? []).map((f) => (

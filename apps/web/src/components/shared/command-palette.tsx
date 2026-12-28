@@ -178,8 +178,8 @@ export function CommandPalette({
                     }
                   >
                     <CarProfile size={15} className="shrink-0 text-muted-foreground" />
-                    <span className="truncate font-medium">{title}</span>
-                    <span className="ml-auto truncate text-xs text-muted-foreground">
+                    <span className="min-w-0 flex-1 truncate font-medium">{title}</span>
+                    <span className="ml-auto max-w-[45%] shrink-0 truncate text-xs text-muted-foreground">
                       {car.diecast_manufacturer_name}
                       {car.scale_label ? ` · ${car.scale_label}` : ''}
                     </span>
@@ -286,8 +286,8 @@ export function CommandPalette({
                   }
                 >
                   <Archive size={15} className="shrink-0 text-muted-foreground" />
-                  <span className="truncate">{loc.name}</span>
-                  <span className="ml-auto text-xs text-muted-foreground tabular-nums">
+                  <span className="min-w-0 flex-1 truncate">{loc.name}</span>
+                  <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">
                     {loc.total_car_count} cars
                   </span>
                 </CommandItem>
