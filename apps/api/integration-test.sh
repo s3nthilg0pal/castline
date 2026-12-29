@@ -281,6 +281,10 @@ class H(BaseHTTPRequestHandler):
         assert self.headers.get('Authorization') == 'Bearer test-key'
         assert body['model'] == 'mock-vision-1'
         # Calls 1 & 2 return high confidence (sync identify + queue auto_create); call 3+ returns medium (needs_review).
+        content_parts = body['messages'][1]['content']
+        if CALL_COUNT >= 2:
+            # Multi-photo queue jobs send 2 images + 1 text prompt in one LLM request.
+            assert len(content_parts) == 3, f'expected 3 content parts for call {CALL_COUNT}, got {len(content_parts)}'
         conf = "high" if CALL_COUNT <= 2 else "medium"
         model_name = "911 GT3 RS" if CALL_COUNT <= 2 else "Skyline GT-R"
         content = json.dumps({
@@ -333,15 +337,15 @@ assert d['matched_scale_id'] is not None, d
 assert d['matched_edition_id'] is not None, d
 "
 
-echo "[22/22] Testing PostgreSQL AI import queue (auto_create, needs_review -> approve, retry, delete safety)..."
-JOB1_JSON="$(curl -fsS "${AUTH[@]}" -X POST -F "file=@${TMP_PNG};type=image/png" -F "is_public=false" "${BASE}/api/ai/queue")"
-JOB1_ID="$(echo "$JOB1_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['status']=='queued' and d['is_public'] is False, d; print(d['id'])")"
+echo "[22/22] Testing PostgreSQL AI import queue (multi-photo single job, auto_create, needs_review -> approve, retry, delete safety)..."
+JOB1_JSON="$(curl -fsS "${AUTH[@]}" -X POST -F "file=@${TMP_PNG};type=image/png" -F "file=@${TMP_JPG};type=image/jpeg" -F "is_public=false" "${BASE}/api/ai/queue")"
+JOB1_ID="$(echo "$JOB1_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['status']=='queued' and d['is_public'] is False and d['image_count']==2 and len(d['images'])==2, d; print(d['id'])")"
 AUTO_CAR_ID=""
 for _ in $(seq 1 60); do
   J1="$(curl -fsS "${AUTH[@]}" "${BASE}/api/ai/queue/${JOB1_ID}")"
   ST="$(echo "$J1" | python3 -c "import sys,json; print(json.load(sys.stdin)['status'])")"
   if [ "$ST" = "auto_created" ]; then
-    AUTO_CAR_ID="$(echo "$J1" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['created_car_id'] and d['confidence']=='high', d; print(d['created_car_id'])")"
+    AUTO_CAR_ID="$(echo "$J1" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['created_car_id'] and d['confidence']=='high' and d['image_count']==2, d; print(d['created_car_id'])")"
     break
   fi
   if [ "$ST" = "failed" ] || [ "$ST" = "needs_review" ]; then
@@ -351,22 +355,27 @@ for _ in $(seq 1 60); do
   sleep 0.1
 done
 [ -n "$AUTO_CAR_ID" ]
-AUTO_IMG_ID="$(curl -fsS "${AUTH[@]}" "${BASE}/api/cars/${AUTO_CAR_ID}" | python3 -c "
+AUTO_IMG_IDS="$(curl -fsS "${AUTH[@]}" "${BASE}/api/cars/${AUTO_CAR_ID}" | python3 -c "
 import sys, json
 d = json.load(sys.stdin)
 assert d['vehicle_model'] == '911 GT3 RS', d
 assert d['is_public'] is False, d
-assert len(d['images']) == 1 and d['images'][0]['is_primary'] is True, d
-print(d['images'][0]['id'])
+assert len(d['images']) == 2, d
+assert d['images'][0]['is_primary'] is True and d['images'][1]['is_primary'] is False, d
+print(d['images'][0]['id'] + ' ' + d['images'][1]['id'])
 ")"
+AUTO_IMG_1="$(echo "$AUTO_IMG_IDS" | awk '{print $1}')"
+AUTO_IMG_2="$(echo "$AUTO_IMG_IDS" | awk '{print $2}')"
 
-# Job 2 returns medium confidence -> must land in needs_review
-JOB2_ID="$(curl -fsS "${AUTH[@]}" -X POST -F "file=@${TMP_PNG};type=image/png" "${BASE}/api/ai/queue" | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")"
+# Job 2 returns medium confidence with 2 photos -> must land in needs_review as ONE job
+JOB2_JSON="$(curl -fsS "${AUTH[@]}" -X POST -F "file=@${TMP_PNG};type=image/png" -F "file=@${TMP_JPG};type=image/jpeg" "${BASE}/api/ai/queue")"
+JOB2_ID="$(echo "$JOB2_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['image_count']==2 and len(d['images'])==2, d; print(d['id'])")"
+JOB2_IMG2_ID="$(echo "$JOB2_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['images'][1]['id'])")"
 for _ in $(seq 1 60); do
   J2="$(curl -fsS "${AUTH[@]}" "${BASE}/api/ai/queue/${JOB2_ID}")"
   ST2="$(echo "$J2" | python3 -c "import sys,json; print(json.load(sys.stdin)['status'])")"
   if [ "$ST2" = "needs_review" ]; then
-    echo "$J2" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['created_car_id'] is None and d['extracted']['vehicle_model']=='Skyline GT-R', d"
+    echo "$J2" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['created_car_id'] is None and d['extracted']['vehicle_model']=='Skyline GT-R' and d['image_count']==2, d"
     break
   fi
   if [ "$ST2" = "failed" ] || [ "$ST2" = "auto_created" ]; then
@@ -378,6 +387,8 @@ done
 [ "$ST2" = "needs_review" ]
 curl -fsS "${AUTH[@]}" "${BASE}/api/ai/queue/${JOB2_ID}/media/thumb" -o "$TMP_THUMB"
 python3 -c "b=open('${TMP_THUMB}','rb').read(3); assert b==b'\xff\xd8\xff', f'not jpeg: {b!r}'"
+curl -fsS "${AUTH[@]}" "${BASE}/api/ai/queue/${JOB2_ID}/images/${JOB2_IMG2_ID}/thumb" -o "$TMP_THUMB"
+python3 -c "b=open('${TMP_THUMB}','rb').read(3); assert b==b'\xff\xd8\xff', f'second img not jpeg: {b!r}'"
 
 # Retry resets needs_review back to queued, let it process again back to needs_review
 curl -fsS "${AUTH[@]}" -X POST "${BASE}/api/ai/queue/${JOB2_ID}/retry" | python3 -c "import sys,json; assert json.load(sys.stdin)['status']=='queued'"
@@ -388,21 +399,24 @@ for _ in $(seq 1 60); do
 done
 [ "$ST2" = "needs_review" ]
 
-# Approve Job 2 -> creates car with primary image, marks job completed
+# Approve Job 2 -> creates car with BOTH photos attached, marks job completed
 APPROVED_CAR_ID="$(curl -fsS "${AUTH[@]}" -X POST -H 'Content-Type: application/json' -d "{\"vehicle_model\":\"Skyline GT-R\",\"diecast_manufacturer_id\":\"${MINI_GT_ID}\"}" "${BASE}/api/ai/queue/${JOB2_ID}/approve" | python3 -c "
 import sys, json
 d = json.load(sys.stdin)
 assert d['vehicle_model'] == 'Skyline GT-R', d
-assert len(d['images']) == 1 and d['images'][0]['is_primary'] is True, d
+assert len(d['images']) == 2, d
+assert d['images'][0]['is_primary'] is True and d['images'][1]['is_primary'] is False, d
 print(d['id'])
 ")"
 curl -fsS "${AUTH[@]}" "${BASE}/api/ai/queue/${JOB2_ID}" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['status']=='completed' and d['created_car_id']=='${APPROVED_CAR_ID}', d"
-curl -fsS "${AUTH[@]}" "${BASE}/api/ai/queue" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['counts']['auto_created']==1 and d['counts']['completed']==1, d"
+curl -fsS "${AUTH[@]}" "${BASE}/api/ai/queue" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['counts']['auto_created']==1 and d['counts']['completed']==1 and d['counts']['total']==2, d"
 
-# Deleting Job 1 must preserve the auto-created car's image on disk!
+# Deleting Job 1 must preserve BOTH images of the auto-created car on disk!
 [ "$(curl -sS "${AUTH[@]}" -o /dev/null -w '%{http_code}' -X DELETE "${BASE}/api/ai/queue/${JOB1_ID}")" = "204" ]
-curl -fsS "${AUTH[@]}" "${BASE}/api/media/cars/${AUTO_IMG_ID}/thumb" -o "$TMP_THUMB"
-python3 -c "b=open('${TMP_THUMB}','rb').read(3); assert b==b'\xff\xd8\xff', f'not jpeg after job delete: {b!r}'"
+curl -fsS "${AUTH[@]}" "${BASE}/api/media/cars/${AUTO_IMG_1}/thumb" -o "$TMP_THUMB"
+python3 -c "b=open('${TMP_THUMB}','rb').read(3); assert b==b'\xff\xd8\xff', f'img1 not jpeg after job delete: {b!r}'"
+curl -fsS "${AUTH[@]}" "${BASE}/api/media/cars/${AUTO_IMG_2}/thumb" -o "$TMP_THUMB"
+python3 -c "b=open('${TMP_THUMB}','rb').read(3); assert b==b'\xff\xd8\xff', f'img2 not jpeg after job delete: {b!r}'"
 [ "$(curl -sS "${AUTH[@]}" -o /dev/null -w '%{http_code}' -X DELETE "${BASE}/api/ai/queue/${JOB2_ID}")" = "204" ]
 [ "$(curl -sS "${AUTH[@]}" -o /dev/null -w '%{http_code}' -X DELETE "${BASE}/api/cars/${AUTO_CAR_ID}")" = "204" ]
 [ "$(curl -sS "${AUTH[@]}" -o /dev/null -w '%{http_code}' -X DELETE "${BASE}/api/cars/${APPROVED_CAR_ID}")" = "204" ]

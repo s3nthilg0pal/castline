@@ -280,6 +280,12 @@ test "AI vision helpers strip fences, build valid JSON, and handle status endpoi
     assert payload.contains("\"type\":\"json_schema\"")
     assert payload.contains("\"strict\":true")
 
+    let multi_uris: Vec<str> = ["data:image/jpeg;base64,AAAA", "data:image/jpeg;base64,BBBB"]
+    let multi_payload = build_openai_vision_payload_multi("qwen2.5vl", multi_uris.view_of())
+    assert multi_payload.contains("\"data:image/jpeg;base64,AAAA\"")
+    assert multi_payload.contains("\"data:image/jpeg;base64,BBBB\"")
+    assert multi_payload.contains("multiple photos of the same car")
+
     // Resilient parser handles <think>, fences, prose, stringified years, numeric strings, and arrays.
     let messy = "<think>checking blister card</think>\nHere is the JSON:\n```json\n{\"vehicle_manufacturer\":\"Porsche\",\"vehicle_model\":\"911 GT3 RS\",\"vehicle_generation\":992,\"vehicle_year\":\"2024\",\"release_year\":\"2025\",\"casting_number\":45,\"scale\":\"1:64\",\"notes\":[\"ignored\"],\"colour\":\"null\",\"confidence\":\"high\"}\n```\nDone!"
     let messy_parsed = parse_ai_car_extract(messy)?

@@ -5,6 +5,8 @@ namespace castline_api
 
 pub const AI_IMAGE_MAX_EDGE: u32 = 1280
 pub const AI_MAX_RESPONSE_BYTES: u64 = 2_097_152
+pub const AI_MAX_IMAGES_PER_REQUEST: u64 = 4
+pub const AI_QUEUE_MAX_PHOTOS: u64 = 12
 
 const AI_SYSTEM_PROMPT: str = """
 You are an expert diecast model car cataloguer. Inspect the provided photo of a diecast model car (including any visible packaging, blister card, box, or baseplate text). Return ONLY a single valid JSON object matching the required schema (use null when a value is not visible or uncertain):
@@ -33,6 +35,7 @@ You are an expert diecast model car cataloguer. Inspect the provided photo of a 
 const AI_CAR_JSON_SCHEMA: str = r#"{"type":"object","additionalProperties":false,"properties":{"vehicle_manufacturer":{"anyOf":[{"type":"string"},{"type":"null"}]},"vehicle_model":{"anyOf":[{"type":"string"},{"type":"null"}]},"vehicle_generation":{"anyOf":[{"type":"string"},{"type":"null"}]},"vehicle_year":{"anyOf":[{"type":"integer"},{"type":"null"}]},"category":{"anyOf":[{"type":"string"},{"type":"null"}]},"colour":{"anyOf":[{"type":"string"},{"type":"null"}]},"livery":{"anyOf":[{"type":"string"},{"type":"null"}]},"country_of_origin":{"anyOf":[{"type":"string"},{"type":"null"}]},"diecast_manufacturer":{"anyOf":[{"type":"string"},{"type":"null"}]},"scale":{"anyOf":[{"type":"string"},{"type":"null"}]},"series":{"anyOf":[{"type":"string"},{"type":"null"}]},"casting_number":{"anyOf":[{"type":"string"},{"type":"null"}]},"product_number":{"anyOf":[{"type":"string"},{"type":"null"}]},"release_year":{"anyOf":[{"type":"integer"},{"type":"null"}]},"edition":{"anyOf":[{"type":"string"},{"type":"null"}]},"variant":{"anyOf":[{"type":"string"},{"type":"null"}]},"material":{"anyOf":[{"type":"string"},{"type":"null"}]},"packaging_type":{"anyOf":[{"type":"string"},{"type":"null"}]},"notes":{"anyOf":[{"type":"string"},{"type":"null"}]},"confidence":{"anyOf":[{"type":"string","enum":["high","medium","low"]},{"type":"null"}]}},"required":["vehicle_manufacturer","vehicle_model","vehicle_generation","vehicle_year","category","colour","livery","country_of_origin","diecast_manufacturer","scale","series","casting_number","product_number","release_year","edition","variant","material","packaging_type","notes","confidence"]}"#
 
 const AI_USER_PROMPT: str = "Identify this diecast model car and extract all visible cataloguing details into the requested JSON object."
+const AI_USER_PROMPT_MULTI: str = "Identify this diecast model car from these multiple photos of the same car (angles, baseplate, and/or packaging) and extract all visible cataloguing details into the requested JSON object."
 
 pub fn strip_markdown_json_fences(raw: str) -> str {
     let t = raw.trim()
@@ -191,12 +194,23 @@ pub fn parse_ai_car_extract(raw: str) -> AiRawCarExtract fails { std.json.Bad } 
     out
 }
 
-pub fn build_openai_vision_payload(model: str, data_uri: str) -> str {
+pub fn build_openai_vision_payload_multi(model: str, data_uris: [str]) -> str {
     let enc_model = std.json.encode(model)
     let enc_sys = std.json.encode(AI_SYSTEM_PROMPT)
-    let enc_user = std.json.encode(AI_USER_PROMPT)
-    let enc_uri = std.json.encode(data_uri)
-    "{\"model\":$enc_model,\"temperature\":0.1,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"castline_car_metadata\",\"strict\":true,\"schema\":$AI_CAR_JSON_SCHEMA}},\"messages\":[{\"role\":\"system\",\"content\":$enc_sys},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":$enc_user},{\"type\":\"image_url\",\"image_url\":{\"url\":$enc_uri}}]}]}"
+    let prompt = if data_uris.len() > 1u64 { AI_USER_PROMPT_MULTI } else { AI_USER_PROMPT }
+    let enc_user = std.json.encode(prompt)
+    let content = "{\"type\":\"text\",\"text\":$enc_user}"
+    for i in 0..data_uris.len() {
+        let uri = data_uris[i]
+        let enc_uri = std.json.encode(uri)
+        content = "$content,{\"type\":\"image_url\",\"image_url\":{\"url\":$enc_uri}}"
+    }
+    "{\"model\":$enc_model,\"temperature\":0.1,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"castline_car_metadata\",\"strict\":true,\"schema\":$AI_CAR_JSON_SCHEMA}},\"messages\":[{\"role\":\"system\",\"content\":$enc_sys},{\"role\":\"user\",\"content\":[$content]}]}"
+}
+
+pub fn build_openai_vision_payload(model: str, data_uri: str) -> str {
+    let uris: Vec<str> = [data_uri.clone()]
+    build_openai_vision_payload_multi(model, uris.view_of())
 }
 
 fn clean_opt_text(val: Option<str>) -> Option<str> {
@@ -605,22 +619,42 @@ pub fn identify_error_retryable(err: IdentifyError) -> bool {
     }
 }
 
-pub fn identify_car_from_bytes(img_bytes: [u8], cfg: AppConfig) -> CarIdentifyResponseDto needs { sql.Db, http.Client } fails { IdentifyError } {
+pub fn identify_car_from_images(images: Vec<Vec<u8>>, cfg: AppConfig) -> CarIdentifyResponseDto needs { sql.Db, http.Client } fails { IdentifyError } {
+    if images.is_empty() {
+        fail .InvalidImage("at least one image is required")
+    }
     let eff = resolve_effective_ai_config(cfg) catch { err => fail .DbError(err) }
     if eff.base_url.is_empty() {
         fail .NotConfigured("AI photo identification is not configured. Set a provider in Settings or configure AI_BASE_URL.")
     }
 
-    let _ = validate_and_inspect(img_bytes, cfg.max_upload_bytes) catch {
-        err => fail .InvalidImage(std.text.show(err)),
+    let limit = if images.len() < AI_MAX_IMAGES_PER_REQUEST {
+        images.len()
+    } else {
+        AI_MAX_IMAGES_PER_REQUEST
     }
-    let resized = generate_thumbnail_jpeg(img_bytes, AI_IMAGE_MAX_EDGE) catch {
-        err => fail .InvalidImage(std.text.show(err)),
+    let data_uris: Vec<str> = []
+    for i in 0..limit {
+        let .Some(img_vec) = images.get_view(i) else { continue }
+        let img_bytes = img_vec.view_of()
+        let _ = validate_and_inspect(img_bytes, cfg.max_upload_bytes) catch {
+            err => fail .InvalidImage(std.text.show(err)),
+        }
+        let resized = generate_thumbnail_jpeg(img_bytes, AI_IMAGE_MAX_EDGE) catch {
+            err => fail .InvalidImage(std.text.show(err)),
+        }
+        let b64 = std.enc.base64_str(resized.view_of(), .Standard)
+        data_uris.push("data:image/jpeg;base64,$b64")
+    }
+    if data_uris.is_empty() {
+        fail .InvalidImage("no valid images available")
     }
 
-    let b64 = std.enc.base64_str(resized.view_of(), .Standard)
-    let data_uri = "data:image/jpeg;base64,$b64"
-    let payload = build_openai_vision_payload(eff.model, data_uri)
+    let payload = if data_uris.len() == 1u64 {
+        build_openai_vision_payload(eff.model, data_uris[0])
+    } else {
+        build_openai_vision_payload_multi(eff.model, data_uris.view_of())
+    }
     let endpoint = "${eff.base_url}/chat/completions"
 
     let base_req = http.ClientRequest.post(endpoint)
@@ -793,6 +827,15 @@ pub fn identify_car_from_bytes(img_bytes: [u8], cfg: AppConfig) -> CarIdentifyRe
         wiki_url: wiki_url_opt,
         wiki_title: wiki_title_opt,
     }
+}
+
+pub fn identify_car_from_bytes(img_bytes: [u8], cfg: AppConfig) -> CarIdentifyResponseDto needs { sql.Db, http.Client } fails { IdentifyError } {
+    let owned: Vec<u8> = Vec.with_capacity<u8>(img_bytes.len())
+    for i in 0..img_bytes.len() {
+        owned.push(img_bytes[i])
+    }
+    let imgs: Vec<Vec<u8>> = [owned]
+    identify_car_from_images(imgs, cfg)?
 }
 
 pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> http.Response needs { sql.Db, http.Client } {

@@ -1208,6 +1208,31 @@ components:
         total:
           type: integer
 
+    AiQueueJobImage:
+      type: object
+      required: [id, mime_type, byte_size, width, height, sort_order, thumb_url, original_url]
+      properties:
+        id:
+          type: string
+          format: uuid
+        original_filename:
+          type: string
+          nullable: true
+        mime_type:
+          type: string
+        byte_size:
+          type: integer
+        width:
+          type: integer
+        height:
+          type: integer
+        sort_order:
+          type: integer
+        thumb_url:
+          type: string
+        original_url:
+          type: string
+
     AiQueueJob:
       type: object
       required:
@@ -1220,6 +1245,8 @@ components:
           height,
           thumb_url,
           original_url,
+          image_count,
+          images,
           is_public,
           attempts,
           max_attempts,
@@ -1247,6 +1274,12 @@ components:
           type: string
         original_url:
           type: string
+        image_count:
+          type: integer
+        images:
+          type: array
+          items:
+            $ref: '#/components/schemas/AiQueueJobImage'
         default_location_id:
           type: string
           format: uuid
@@ -3160,6 +3193,46 @@ paths:
       responses:
         '200':
           description: Original image for queued job
+
+  /api/ai/queue/{id}/images/{imageId}/thumb:
+    get:
+      operationId: getAiQueueJobImageThumb
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - in: path
+          name: imageId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Thumbnail JPEG for specific image in queued job
+
+  /api/ai/queue/{id}/images/{imageId}/original:
+    get:
+      operationId: getAiQueueJobImageOriginal
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - in: path
+          name: imageId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Original image for specific image in queued job
 
   /api/cars/identify:
     post:

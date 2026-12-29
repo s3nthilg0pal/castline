@@ -67,22 +67,21 @@ export function AiIdentifyBar({
     if (files.length === 0) return;
     setQueueing(true);
     setError(null);
-    let queuedCount = 0;
     try {
+      const normalizedItems: Array<{ file: Blob; filename: string }> = [];
       for (const file of files) {
-        const normalized = await normalizeImageForUpload(file, { maxEdge: 1280, quality: 0.82 });
-        await api.aiQueue.enqueue(normalized, {
-          filename: file.name,
-          defaultLocationId,
-          isPublic,
-        });
-        queuedCount += 1;
+        const normalized = await normalizeImageForUpload(file);
+        normalizedItems.push({ file: normalized, filename: file.name });
       }
+      await api.aiQueue.enqueue(normalizedItems, {
+        defaultLocationId,
+        isPublic,
+      });
       await qc.invalidateQueries({ queryKey: queryKeys.aiQueue.all });
       toast.success(
-        queuedCount === 1
+        files.length === 1
           ? 'Queued photo for AI — high confidence auto-creates'
-          : `Queued ${queuedCount} photos for AI — high confidence auto-creates`,
+          : `Queued 1 car (${files.length} photos) for AI — high confidence auto-creates`,
         {
           action: {
             label: 'View jobs',

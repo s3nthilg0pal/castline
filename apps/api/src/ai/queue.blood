@@ -49,11 +49,95 @@ pub fn signal_queue_wake(wake: view std.sync.Shared<std.sync.Atomic<bool>>) {
     std.sync.Shared.with(wake, { a => a.store(true, .Release) })
 }
 
+struct StagedJobImage {
+    pub storage_key: str,
+    pub thumb_key: str,
+    pub original_filename: Option<str>,
+    pub mime_type: str,
+    pub byte_size: i64,
+    pub width: i32,
+    pub height: i32,
+}
+
+fn load_job_image_rows(job_id: str) -> Vec<AiQueueJobImageRow> needs { sql.Db } fails { sql.Error } {
+    sql"""
+SELECT id::text AS id,
+       job_id::text AS job_id,
+       storage_key,
+       thumb_key,
+       original_filename,
+       mime_type,
+       byte_size,
+       width,
+       height,
+       sort_order,
+       created_at::text AS created_at
+FROM ai_import_job_images
+WHERE job_id = CAST($job_id AS uuid)
+ORDER BY sort_order ASC, created_at ASC
+""".query_as<AiQueueJobImageRow>()?
+}
+
+fn load_job_image_dtos(job_id: str) -> Vec<AiQueueJobImageDto> needs { sql.Db } fails { sql.Error } {
+    let rows = load_job_image_rows(job_id)?
+    let out: Vec<AiQueueJobImageDto> = Vec.with_capacity<AiQueueJobImageDto>(rows.len())
+    for r in rows {
+        out.push(ai_queue_image_row_to_dto(r.clone()))
+    }
+    out
+}
+
+fn hydrate_ai_queue_jobs(rows: Vec<AiQueueJobRow>) -> Vec<AiQueueJobDto> needs { sql.Db } fails { sql.Error } {
+    if rows.is_empty() {
+        return []
+    }
+    let id_csv = ""
+    for i in 0..rows.len() {
+        let .Some(r) = rows.get_view(i) else { continue }
+        if i > 0 { id_csv.push(",") }
+        id_csv.push(r.id)
+    }
+    let img_rows = sql"""
+SELECT id::text AS id,
+       job_id::text AS job_id,
+       storage_key,
+       thumb_key,
+       original_filename,
+       mime_type,
+       byte_size,
+       width,
+       height,
+       sort_order,
+       created_at::text AS created_at
+FROM ai_import_job_images
+WHERE job_id = ANY(string_to_array($id_csv, ',')::uuid[])
+ORDER BY sort_order ASC, created_at ASC
+""".query_as<AiQueueJobImageRow>()?
+
+    let out: Vec<AiQueueJobDto> = Vec.with_capacity<AiQueueJobDto>(rows.len())
+    for i in 0..rows.len() {
+        let .Some(r) = rows.get_cloned(i) else { continue }
+        let job_id = r.id.clone()
+        let imgs: Vec<AiQueueJobImageDto> = []
+        for j in 0..img_rows.len() {
+            let .Some(ir) = img_rows.get_cloned(j) else { continue }
+            if ir.job_id == job_id {
+                imgs.push(ai_queue_image_row_to_dto(move ir))
+            }
+        }
+        out.push(ai_queue_row_to_dto(move r, move imgs))
+    }
+    out
+}
+
 fn load_ai_queue_job(id: str) -> Option<AiQueueJobDto> needs { sql.Db } fails { sql.Error } {
     let sel = sql.frag(AI_QUEUE_SELECT)
     let row_opt = sql"$sel WHERE j.id = CAST($id AS uuid)".query_opt<AiQueueJobRow>()?
     match row_opt {
-        .Some(r) => .Some(ai_queue_row_to_dto(move r)),
+        .Some(r) => {
+            let imgs = load_job_image_dtos(r.id)?
+            .Some(ai_queue_row_to_dto(move r, move imgs))
+        },
         .None => .None,
     }
 }
@@ -179,16 +263,51 @@ WHERE id = CAST($job_id AS uuid)
 
 fn process_ai_job(job: AiQueueJobRow, cfg: AppConfig) needs { sql.Db, std.sys.Fs, std.sys.Random, std.sys.Stdio, http.Client } {
     let job_id = job.id.clone()
-    let img_bytes = read_car_media_file(cfg.data_dir, "originals", job.storage_key, cfg.max_upload_bytes) catch {
+    let db_img_rows: Vec<AiQueueJobImageRow> = load_job_image_rows(job_id) catch {
         err => {
-            let msg = "Failed to read queued image from storage: ${std.text.show(err)}"
-            mark_job_failed(job_id, msg)
-            std.sys.Stdio.eprintln("{\"event\":\"ai_queue_job_failed\",\"job_id\":\"$job_id\",\"retry\":false}")
-            return
+            std.sys.Stdio.eprintln("{\"event\":\"ai_queue_db_warn\",\"job_id\":\"$job_id\",\"message\":\"${std.text.show(err)}\"}")
+            []
         },
     }
 
-    let identify_res = identify_car_from_bytes(img_bytes.view_of(), cfg) catch {
+    let img_rows: Vec<AiQueueJobImageRow> = if db_img_rows.is_empty() {
+        [AiQueueJobImageRow {
+            id: "",
+            job_id: job.id.clone(),
+            storage_key: job.storage_key.clone(),
+            thumb_key: job.thumb_key.clone(),
+            original_filename: job.original_filename.clone(),
+            mime_type: job.mime_type.clone(),
+            byte_size: job.byte_size,
+            width: job.width,
+            height: job.height,
+            sort_order: 0i32,
+            created_at: job.created_at.clone(),
+        }]
+    } else {
+        db_img_rows
+    }
+
+    let read_limit = if img_rows.len() < AI_MAX_IMAGES_PER_REQUEST {
+        img_rows.len()
+    } else {
+        AI_MAX_IMAGES_PER_REQUEST
+    }
+    let img_vecs: Vec<Vec<u8>> = []
+    for i in 0..read_limit {
+        let .Some(ir) = img_rows.get_view(i) else { continue }
+        let bytes = read_car_media_file(cfg.data_dir, "originals", ir.storage_key, cfg.max_upload_bytes) catch {
+            err => {
+                let msg = "Failed to read queued image from storage: ${std.text.show(err)}"
+                mark_job_failed(job_id, msg)
+                std.sys.Stdio.eprintln("{\"event\":\"ai_queue_job_failed\",\"job_id\":\"$job_id\",\"retry\":false}")
+                return
+            },
+        }
+        img_vecs.push(bytes)
+    }
+
+    let identify_res = identify_car_from_images(img_vecs, cfg) catch {
         err => {
             let msg = identify_error_message(err)
             let can_retry = identify_error_retryable(err) && job.attempts < job.max_attempts
@@ -211,19 +330,24 @@ fn process_ai_job(job: AiQueueJobRow, cfg: AppConfig) needs { sql.Db, std.sys.Fs
     if maybe_car_data is .Some(car_data) {
         let sc_raw = generate_short_code("CAR")
         let sc_opt: Option<str> = if sc_raw.is_empty() { .None } else { .Some(sc_raw) }
-        let sk = job.storage_key.clone()
-        let tk = job.thumb_key.clone()
-        let mime = job.mime_type.clone()
-        let bsize = job.byte_size
-        let w = job.width.to_i64()
-        let h = job.height.to_i64()
         let created_id = sql.tx_write<str>() { mut tx =>
             provide { sql.InTx(tx.id()) } {
                 let new_car_id = insert_car(car_data, sc_opt)?
-                let _ = sql"""
+                for i in 0..img_rows.len() {
+                    let .Some(ir) = img_rows.get_view(i) else { continue }
+                    let sk = ir.storage_key.clone()
+                    let tk = ir.thumb_key.clone()
+                    let mime = ir.mime_type.clone()
+                    let bsize = ir.byte_size
+                    let w = ir.width.to_i64()
+                    let h = ir.height.to_i64()
+                    let ord = i.to_i64()
+                    let primary = i == 0u64
+                    let _ = sql"""
 INSERT INTO car_images (car_id, storage_key, thumb_key, mime_type, byte_size, width, height, sort_order, is_primary)
-VALUES (CAST($new_car_id AS uuid), $sk, $tk, $mime, $bsize, $w, $h, 0, TRUE)
+VALUES (CAST($new_car_id AS uuid), $sk, $tk, $mime, $bsize, $w, $h, $ord, $primary)
 """.exec()?
+                }
                 let _ = sql"""
 UPDATE ai_import_jobs
 SET status = 'auto_created',
@@ -247,7 +371,7 @@ WHERE id = CAST($job_id AS uuid)
                 return
             },
         }
-        std.sys.Stdio.eprintln("{\"event\":\"ai_queue_job_processed\",\"job_id\":\"$job_id\",\"outcome\":\"auto_created\",\"car_id\":\"$created_id\"}")
+        std.sys.Stdio.eprintln("{\"event\":\"ai_queue_job_processed\",\"job_id\":\"$job_id\",\"outcome\":\"auto_created\",\"car_id\":\"$created_id\",\"images\":${img_rows.len()}}")
     } else {
         let hint = auto_create_review_hint(identify_res)
         let _ = sql"""
@@ -391,6 +515,14 @@ pub fn run_ai_queue_worker(move args: QueueWorkerArgs) -> () needs { std.sys.Fs,
     std.sys.Stdio.eprintln("{\"event\":\"ai_queue_worker_stopped\"}")
 }
 
+fn cleanup_staged_images(data_dir: str, staged: [StagedJobImage]) needs { std.sys.Fs, std.sys.Stdio } {
+    for i in 0..staged.len() {
+        let s = staged[i]
+        remove_car_media_file(data_dir, "originals", s.storage_key)
+        remove_car_media_file(data_dir, "thumbnails", s.thumb_key)
+    }
+}
+
 pub fn handle_enqueue_ai_job(
     req: http.Request,
     cfg: AppConfig,
@@ -398,17 +530,17 @@ pub fn handle_enqueue_ai_job(
     req_id: str,
 ) -> http.Response needs { sql.Db, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
     let ct = req.header("Content-Type") ?? ""
-    let parts = parse_multipart(req.body_bytes(), ct, 8) catch {
+    let parts = parse_multipart(req.body_bytes(), ct, 24) catch {
         err => return json_error(400, "invalid_multipart", std.text.show(err), req_id),
     }
 
-    let file_idx: Option<u64> = .None
+    let file_indices: Vec<u64> = []
     let default_location_id: Option<str> = .None
     let is_public = true
     for i in 0..parts.len() {
         let .Some(p) = parts.get_view(i) else { continue }
-        if p.name == "file" {
-            file_idx = .Some(i)
+        if p.name == "file" || p.name == "files" {
+            file_indices.push(i)
         } else if p.name == "default_location_id" {
             let val = std.text.from_utf8_slice(p.data.view_of()) catch {
                 std.Malformed { .. } => return json_error(400, "invalid_multipart", "default_location_id must be valid UTF-8", req_id),
@@ -429,65 +561,123 @@ pub fn handle_enqueue_ai_job(
         }
     }
 
-    let .Some(idx) = file_idx else {
-        return json_error(400, "missing_file", "multipart form must include a 'file' field", req_id)
+    if file_indices.is_empty() {
+        return json_error(400, "missing_file", "multipart form must include at least one 'file' field", req_id)
     }
-    let .Some(file_part) = parts.get_view(idx) else {
+    if file_indices.len() > AI_QUEUE_MAX_PHOTOS {
+        return json_error(422, "validation_error", "maximum ${AI_QUEUE_MAX_PHOTOS} photos allowed per queued car", req_id)
+    }
+
+    let staged: Vec<StagedJobImage> = []
+    for k in 0..file_indices.len() {
+        let idx = file_indices[k]
+        let .Some(file_part) = parts.get_view(idx) else { continue }
+        let img_bytes = file_part.data.view_of()
+        let info = validate_and_inspect(img_bytes, cfg.max_upload_bytes) catch {
+            err => {
+                cleanup_staged_images(cfg.data_dir, staged.view_of())
+                return json_error(422, "invalid_image", std.text.show(err), req_id)
+            },
+        }
+        let thumb = generate_thumbnail_jpeg(img_bytes, THUMB_MAX_EDGE) catch {
+            err => {
+                cleanup_staged_images(cfg.data_dir, staged.view_of())
+                return json_error(422, "thumbnail_failed", std.text.show(err), req_id)
+            },
+        }
+        let rand_bytes = std.sys.Random.bytes(16) catch {
+            std.os.Errno { .. } => {
+                cleanup_staged_images(cfg.data_dir, staged.view_of())
+                return json_error(500, "random_error", "failed to generate storage key", req_id)
+            },
+        }
+        let stem = std.enc.hex_str(rand_bytes.view_of())
+        let storage_key = "$stem.${info.ext}"
+        let thumb_key = "${stem}_thumb.jpg"
+
+        save_car_media_pair(cfg.data_dir, storage_key, thumb_key, img_bytes, thumb.view_of()) catch {
+            err => {
+                cleanup_staged_images(cfg.data_dir, staged.view_of())
+                return json_error(500, "storage_error", std.text.show(err), req_id)
+            },
+        }
+
+        let orig_name: Option<str> = match file_part.filename {
+            .Some(fn_raw) => {
+                let t = fn_raw.trim()
+                if t.is_empty() { .None } else { .Some(t.clone()) }
+            },
+            .None => .None,
+        }
+        staged.push(StagedJobImage {
+            storage_key: storage_key,
+            thumb_key: thumb_key,
+            original_filename: orig_name,
+            mime_type: info.mime_type.clone(),
+            byte_size: img_bytes.len().to_i64(),
+            width: info.width.to_i32(),
+            height: info.height.to_i32(),
+        })
+    }
+
+    let .Some(first) = staged.get_view(0) else {
         return json_error(400, "missing_file", "multipart file part unavailable", req_id)
     }
+    let f_sk = first.storage_key.clone()
+    let f_tk = first.thumb_key.clone()
+    let f_name = first.original_filename.clone()
+    let f_mime = first.mime_type.clone()
+    let f_size = first.byte_size
+    let f_w = first.width
+    let f_h = first.height
 
-    let img_bytes = file_part.data.view_of()
-    let info = validate_and_inspect(img_bytes, cfg.max_upload_bytes) catch {
-        err => return json_error(422, "invalid_image", std.text.show(err), req_id),
-    }
-    let thumb = generate_thumbnail_jpeg(img_bytes, THUMB_MAX_EDGE) catch {
-        err => return json_error(422, "thumbnail_failed", std.text.show(err), req_id),
-    }
-
-    let rand_bytes = std.sys.Random.bytes(16) catch {
-        std.os.Errno { .. } => return json_error(500, "random_error", "failed to generate storage key", req_id),
-    }
-    let stem = std.enc.hex_str(rand_bytes.view_of())
-    let storage_key = "$stem.${info.ext}"
-    let thumb_key = "${stem}_thumb.jpg"
-
-    save_car_media_pair(cfg.data_dir, storage_key, thumb_key, img_bytes, thumb.view_of()) catch {
-        err => return json_error(500, "storage_error", std.text.show(err), req_id),
-    }
-
-    let byte_size = img_bytes.len().to_i64()
-    let width = info.width.to_i32()
-    let height = info.height.to_i32()
-    let mime = info.mime_type.clone()
-    let orig_name: Option<str> = match file_part.filename {
-        .Some(fn_raw) => {
-            let t = fn_raw.trim()
-            if t.is_empty() { .None } else { .Some(t.clone()) }
-        },
-        .None => .None,
-    }
-
-    let inserted = sql"""
+    let new_job_id = sql.tx_write<str>() { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let inserted = sql"""
 INSERT INTO ai_import_jobs (
     status, storage_key, thumb_key, original_filename, mime_type, byte_size,
     width, height, default_location_id, is_public
 )
 VALUES (
-    'queued', $storage_key, $thumb_key, $orig_name, $mime, $byte_size,
-    $width, $height, CAST($default_location_id AS uuid), $is_public
+    'queued', $f_sk, $f_tk, $f_name, $f_mime, $f_size,
+    $f_w, $f_h, CAST($default_location_id AS uuid), $is_public
 )
 RETURNING id::text AS id
-""".returning_one<IdRow>() catch {
+""".returning_one<IdRow>()?
+            let jid = inserted.id
+            for i in 0..staged.len() {
+                let .Some(s) = staged.get_view(i) else { continue }
+                let s_sk = s.storage_key.clone()
+                let s_tk = s.thumb_key.clone()
+                let s_name = s.original_filename.clone()
+                let s_mime = s.mime_type.clone()
+                let s_size = s.byte_size
+                let s_w = s.width
+                let s_h = s.height
+                let ord = i.to_i32()
+                let _ = sql"""
+INSERT INTO ai_import_job_images (
+    job_id, storage_key, thumb_key, original_filename, mime_type,
+    byte_size, width, height, sort_order
+)
+VALUES (
+    CAST($jid AS uuid), $s_sk, $s_tk, $s_name, $s_mime,
+    $s_size, $s_w, $s_h, $ord
+)
+""".exec()?
+            }
+            jid
+        }
+    } catch {
         err => {
-            remove_car_media_file(cfg.data_dir, "originals", storage_key)
-            remove_car_media_file(cfg.data_dir, "thumbnails", thumb_key)
+            cleanup_staged_images(cfg.data_dir, staged.view_of())
             return map_sql_error(err, req_id)
         },
     }
 
     signal_queue_wake(wake_flag)
 
-    let job_opt = load_ai_queue_job(inserted.id) catch { err => return map_sql_error(err, req_id) }
+    let job_opt = load_ai_queue_job(new_job_id) catch { err => return map_sql_error(err, req_id) }
     match job_opt {
         .Some(dto) => http.Response.json(201, dto),
         .None => json_error(500, "internal_error", "queued job could not be loaded", req_id),
@@ -528,10 +718,7 @@ pub fn handle_list_ai_jobs(req: http.Request, req_id: str) -> http.Response need
         },
     }
 
-    let items: Vec<AiQueueJobDto> = []
-    for r in rows {
-        items.push(ai_queue_row_to_dto(r.clone()))
-    }
+    let items = hydrate_ai_queue_jobs(rows) catch { err => return map_sql_error(err, req_id) }
 
     let counts = load_ai_queue_counts() catch { err => return map_sql_error(err, req_id) }
     http.Response.json(200, AiQueueListResponseDto { items: items, counts: counts })
@@ -588,16 +775,35 @@ FOR UPDATE
             }
 
             let new_car_id = insert_car(data, sc_opt)?
-            let sk = job.storage_key
-            let tk = job.thumb_key
-            let mime = job.mime_type
-            let bsize = job.byte_size
-            let w = job.width.to_i64()
-            let h = job.height.to_i64()
-            let _ = sql"""
+            let job_imgs = load_job_image_rows(id)?
+            if job_imgs.is_empty() {
+                let sk = job.storage_key
+                let tk = job.thumb_key
+                let mime = job.mime_type
+                let bsize = job.byte_size
+                let w = job.width.to_i64()
+                let h = job.height.to_i64()
+                let _ = sql"""
 INSERT INTO car_images (car_id, storage_key, thumb_key, mime_type, byte_size, width, height, sort_order, is_primary)
 VALUES (CAST($new_car_id AS uuid), $sk, $tk, $mime, $bsize, $w, $h, 0, TRUE)
 """.exec()?
+            } else {
+                for i in 0..job_imgs.len() {
+                    let .Some(ir) = job_imgs.get_view(i) else { continue }
+                    let sk = ir.storage_key.clone()
+                    let tk = ir.thumb_key.clone()
+                    let mime = ir.mime_type.clone()
+                    let bsize = ir.byte_size
+                    let w = ir.width.to_i64()
+                    let h = ir.height.to_i64()
+                    let ord = i.to_i64()
+                    let primary = i == 0u64
+                    let _ = sql"""
+INSERT INTO car_images (car_id, storage_key, thumb_key, mime_type, byte_size, width, height, sort_order, is_primary)
+VALUES (CAST($new_car_id AS uuid), $sk, $tk, $mime, $bsize, $w, $h, $ord, $primary)
+""".exec()?
+                }
+            }
             let _ = sql"""
 UPDATE ai_import_jobs
 SET status = 'completed',
@@ -673,29 +879,77 @@ pub fn handle_delete_ai_job(req: http.Request, cfg: AppConfig, req_id: str) -> h
     if !is_valid_uuid(id) {
         return json_error(400, "invalid_id", "job id must be a valid UUID", req_id)
     }
-    let del_opt = sql.tx_write<Option<(AiQueueDeleteRow, bool)>>() { mut tx =>
+    let del_opt = sql.tx_write<Option<Vec<(str, str)>>>() { mut tx =>
         provide { sql.InTx(tx.id()) } {
+            let child_keys = sql"SELECT storage_key, thumb_key FROM ai_import_job_images WHERE job_id = CAST($id AS uuid)".query_as<ImageKeyRow>()?
             let deleted = sql"""
 DELETE FROM ai_import_jobs
 WHERE id = CAST($id AS uuid)
 RETURNING storage_key, thumb_key, created_car_id::text AS created_car_id
 """.returning_opt<AiQueueDeleteRow>()?
             let .Some(row) = deleted else { return .None }
-            let sk = row.storage_key.clone()
-            let ref_count = sql"SELECT count(*)::bigint AS cnt FROM car_images WHERE storage_key = $sk".query_one<CountRow>()?
-            let should_unlink = row.created_car_id.is_none() && ref_count.cnt == 0i64
-            .Some((row, should_unlink))
+            let unlink_list: Vec<(str, str)> = []
+            if row.created_car_id.is_none() {
+                let candidates: Vec<(str, str)> = []
+                for i in 0..child_keys.len() {
+                    let .Some(ck) = child_keys.get_view(i) else { continue }
+                    if ck.thumb_key is .Some(tk) {
+                        candidates.push((ck.storage_key.clone(), tk.clone()))
+                    }
+                }
+                if candidates.is_empty() {
+                    candidates.push((row.storage_key.clone(), row.thumb_key.clone()))
+                }
+                for i in 0..candidates.len() {
+                    let .Some(pair) = candidates.get_view(i) else { continue }
+                    let sk = pair.0.clone()
+                    let ref_count = sql"SELECT count(*)::bigint AS cnt FROM car_images WHERE storage_key = $sk".query_one<CountRow>()?
+                    if ref_count.cnt == 0i64 {
+                        unlink_list.push((pair.0.clone(), pair.1.clone()))
+                    }
+                }
+            }
+            .Some(unlink_list)
         }
     } catch { err => return map_sql_error(err, req_id) }
 
-    let .Some((row, should_unlink)) = del_opt else {
+    let .Some(unlink_list) = del_opt else {
         return json_error(404, "not_found", "import job not found", req_id)
     }
-    if should_unlink {
-        remove_car_media_file(cfg.data_dir, "originals", row.storage_key)
-        remove_car_media_file(cfg.data_dir, "thumbnails", row.thumb_key)
+    for i in 0..unlink_list.len() {
+        let .Some(pair) = unlink_list.get_view(i) else { continue }
+        remove_car_media_file(cfg.data_dir, "originals", pair.0)
+        remove_car_media_file(cfg.data_dir, "thumbnails", pair.1)
     }
     http.Response.no_content()
+}
+
+pub fn handle_serve_ai_job_image_media(req: http.Request, cfg: AppConfig, req_id: str, thumb: bool) -> http.Response needs { sql.Db, std.sys.Fs } {
+    let job_id = req.param(0) ?? ""
+    let image_id = req.param(1) ?? ""
+    if !is_valid_uuid(job_id) || !is_valid_uuid(image_id) {
+        return json_error(400, "invalid_id", "job id and image id must be valid UUIDs", req_id)
+    }
+    let found = sql"""
+SELECT storage_key, thumb_key, mime_type
+FROM ai_import_job_images
+WHERE job_id = CAST($job_id AS uuid) AND id = CAST($image_id AS uuid)
+""".query_opt<AiQueueMediaRow>() catch { err => return map_sql_error(err, req_id) }
+
+    let .Some(row) = found else {
+        return json_error(404, "not_found", "queued job image not found", req_id)
+    }
+    let (subdir, key, ctype) = if thumb {
+        ("thumbnails", row.thumb_key, "image/jpeg")
+    } else {
+        ("originals", row.storage_key, row.mime_type)
+    }
+    let data = read_car_media_file(cfg.data_dir, subdir, key, cfg.max_upload_bytes) catch {
+        err => return json_error(500, "storage_error", std.text.show(err), req_id),
+    }
+    http.Response.bytes(200, move data)
+        .with_content_type(ctype)
+        .with_header("Cache-Control", "private, max-age=3600")
 }
 
 pub fn handle_serve_ai_job_media(req: http.Request, cfg: AppConfig, req_id: str, thumb: bool) -> http.Response needs { sql.Db, std.sys.Fs } {

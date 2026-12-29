@@ -976,6 +976,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ai/queue/{id}/images/{imageId}/thumb": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getAiQueueJobImageThumb"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ai/queue/{id}/images/{imageId}/original": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getAiQueueJobImageOriginal"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cars/identify": {
         parameters: {
             query?: never;
@@ -1493,6 +1525,18 @@ export interface components {
             failed: number;
             total: number;
         };
+        AiQueueJobImage: {
+            /** Format: uuid */
+            id: string;
+            original_filename?: string | null;
+            mime_type: string;
+            byte_size: number;
+            width: number;
+            height: number;
+            sort_order: number;
+            thumb_url: string;
+            original_url: string;
+        };
         AiQueueJob: {
             /** Format: uuid */
             id: string;
@@ -1504,6 +1548,8 @@ export interface components {
             height: number;
             thumb_url: string;
             original_url: string;
+            image_count: number;
+            images: components["schemas"]["AiQueueJobImage"][];
             /** Format: uuid */
             default_location_id?: string | null;
             default_location_name?: string | null;
@@ -3884,6 +3930,48 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Original image for queued job */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getAiQueueJobImageThumb: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                imageId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Thumbnail JPEG for specific image in queued job */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getAiQueueJobImageOriginal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                imageId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Original image for specific image in queued job */
             200: {
                 headers: {
                     [name: string]: unknown;

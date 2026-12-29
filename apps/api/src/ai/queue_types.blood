@@ -36,6 +36,34 @@ pub struct AiQueueStatusCountRow {
 }
 
 @derive(sql.Row)
+pub struct AiQueueJobImageRow {
+    pub id: str,
+    pub job_id: str,
+    pub storage_key: str,
+    pub thumb_key: str,
+    pub original_filename: Option<str>,
+    pub mime_type: str,
+    pub byte_size: i64,
+    pub width: i32,
+    pub height: i32,
+    pub sort_order: i32,
+    pub created_at: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct AiQueueJobImageDto {
+    pub id: str,
+    pub original_filename: Option<str>,
+    pub mime_type: str,
+    pub byte_size: i64,
+    pub width: i32,
+    pub height: i32,
+    pub sort_order: i32,
+    pub thumb_url: str,
+    pub original_url: str,
+}
+
+@derive(sql.Row)
 pub struct AiQueueMediaRow {
     pub storage_key: str,
     pub thumb_key: str,
@@ -84,6 +112,8 @@ pub struct AiQueueJobDto {
     pub height: i32,
     pub thumb_url: str,
     pub original_url: str,
+    pub image_count: i32,
+    pub images: Vec<AiQueueJobImageDto>,
     pub default_location_id: Option<str>,
     pub default_location_name: Option<str>,
     pub is_public: bool,
@@ -106,7 +136,24 @@ pub struct AiQueueListResponseDto {
     pub counts: AiQueueCountsDto,
 }
 
-pub fn ai_queue_row_to_dto(move r: AiQueueJobRow) -> AiQueueJobDto {
+pub fn ai_queue_image_row_to_dto(move r: AiQueueJobImageRow) -> AiQueueJobImageDto {
+    let jid = r.job_id.clone()
+    let iid = r.id.clone()
+    AiQueueJobImageDto {
+        id: r.id,
+        original_filename: r.original_filename,
+        mime_type: r.mime_type,
+        byte_size: r.byte_size,
+        width: r.width,
+        height: r.height,
+        sort_order: r.sort_order,
+        thumb_url: "/api/ai/queue/${jid}/images/${iid}/thumb",
+        original_url: "/api/ai/queue/${jid}/images/${iid}/original",
+    }
+}
+
+pub fn ai_queue_row_to_dto(move r: AiQueueJobRow, move images: Vec<AiQueueJobImageDto>) -> AiQueueJobDto {
+    let img_count: i32 = if images.is_empty() { 1i32 } else { images.len().to_i32() }
     let extracted_opt: Option<CarIdentifyResponseDto> = match r.extracted_data {
         .Some(raw) => {
             let parsed = std.json.decode<CarIdentifyResponseDto>(raw) catch {
@@ -120,6 +167,8 @@ pub fn ai_queue_row_to_dto(move r: AiQueueJobRow) -> AiQueueJobDto {
                     height: r.height,
                     thumb_url: "/api/ai/queue/${r.id}/media/thumb",
                     original_url: "/api/ai/queue/${r.id}/media/original",
+                    image_count: img_count,
+                    images: images,
                     default_location_id: r.default_location_id,
                     default_location_name: r.default_location_name,
                     is_public: r.is_public,
@@ -151,6 +200,8 @@ pub fn ai_queue_row_to_dto(move r: AiQueueJobRow) -> AiQueueJobDto {
         height: r.height,
         thumb_url: "/api/ai/queue/${id_copy}/media/thumb",
         original_url: "/api/ai/queue/${id_copy}/media/original",
+        image_count: img_count,
+        images: images,
         default_location_id: r.default_location_id,
         default_location_name: r.default_location_name,
         is_public: r.is_public,

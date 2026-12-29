@@ -12,6 +12,7 @@ import {
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import {
+  getAiQueueJobImageUrl,
   getAiQueueMediaUrl,
   type CarDetail,
   type CarIdentifyResponse,
@@ -446,59 +447,87 @@ export function CarFormPage({
           </CardHeader>
           <CardContent className="space-y-3">
             {queueJob && (
-              <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/40 p-3 sm:flex-row sm:items-start">
-                <a
-                  href={getAiQueueMediaUrl(queueJob.id, 'original')}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="block h-24 w-36 shrink-0 overflow-hidden rounded-md border border-border bg-muted"
-                  title="Open original photo"
-                >
-                  <img
-                    src={getAiQueueMediaUrl(queueJob.id, 'thumb')}
-                    alt={queueJob.original_filename ?? 'Queued photo'}
-                    className="h-full w-full object-cover"
-                  />
-                </a>
-                <div className="min-w-0 flex-1 space-y-2 text-xs">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Sparkle size={14} weight="fill" className="shrink-0 text-primary" />
-                    <span className="font-semibold text-foreground">
-                      From AI job (will attach as primary photo)
-                    </span>
-                    {queueJob.confidence && (
-                      <Badge variant="outline" className="capitalize text-[10px]">
-                        {queueJob.confidence} confidence
-                      </Badge>
-                    )}
-                    {queueJob.model_used && (
-                      <span className="text-muted-foreground">{queueJob.model_used}</span>
-                    )}
-                  </div>
-                  {queueJob.error_message && (
-                    <p className="text-amber-800 dark:text-amber-300">{queueJob.error_message}</p>
+              <div className="space-y-3 rounded-lg border border-border bg-muted/40 p-3">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <Sparkle size={14} weight="fill" className="shrink-0 text-primary" />
+                  <span className="font-semibold text-foreground">
+                    {queueJob.image_count > 1
+                      ? `From AI job (${queueJob.image_count} photos will attach; first is primary)`
+                      : 'From AI job (will attach as primary photo)'}
+                  </span>
+                  {queueJob.confidence && (
+                    <Badge variant="outline" className="capitalize text-[10px]">
+                      {queueJob.confidence} confidence
+                    </Badge>
                   )}
-                  {unmatchedAiItems.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                      <span className="text-[11px] text-muted-foreground">Add missing:</span>
-                      {unmatchedAiItems.map((item) => (
-                        <Button
-                          key={item.key}
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="h-7 text-[11px]"
-                          onClick={() =>
-                            void item.onCreate().catch((e) => toast.error((e as Error).message))
-                          }
-                        >
-                          <Plus size={12} weight="bold" />
-                          {item.kind}: {item.label}
-                        </Button>
-                      ))}
-                    </div>
+                  {queueJob.model_used && (
+                    <span className="text-muted-foreground">{queueJob.model_used}</span>
                   )}
                 </div>
+                <div className="flex flex-wrap gap-2">
+                  {queueJob.images.length > 0 ? (
+                    queueJob.images.map((img, idx) => (
+                      <a
+                        key={img.id}
+                        href={getAiQueueJobImageUrl(queueJob.id, img.id, 'original')}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="relative block h-20 w-28 shrink-0 overflow-hidden rounded-md border border-border bg-muted"
+                        title={img.original_filename ?? `Photo ${idx + 1}`}
+                      >
+                        <img
+                          src={getAiQueueJobImageUrl(queueJob.id, img.id, 'thumb')}
+                          alt={img.original_filename ?? `Queued photo ${idx + 1}`}
+                          className="h-full w-full object-cover"
+                        />
+                        {idx === 0 && (
+                          <span className="absolute bottom-1 left-1 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-medium leading-none text-white">
+                            Primary
+                          </span>
+                        )}
+                      </a>
+                    ))
+                  ) : (
+                    <a
+                      href={getAiQueueMediaUrl(queueJob.id, 'original')}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="block h-20 w-28 shrink-0 overflow-hidden rounded-md border border-border bg-muted"
+                      title="Open original photo"
+                    >
+                      <img
+                        src={getAiQueueMediaUrl(queueJob.id, 'thumb')}
+                        alt={queueJob.original_filename ?? 'Queued photo'}
+                        className="h-full w-full object-cover"
+                      />
+                    </a>
+                  )}
+                </div>
+                {queueJob.error_message && (
+                  <p className="text-xs text-amber-800 dark:text-amber-300">
+                    {queueJob.error_message}
+                  </p>
+                )}
+                {unmatchedAiItems.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <span className="text-[11px] text-muted-foreground">Add missing:</span>
+                    {unmatchedAiItems.map((item) => (
+                      <Button
+                        key={item.key}
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-[11px]"
+                        onClick={() =>
+                          void item.onCreate().catch((e) => toast.error((e as Error).message))
+                        }
+                      >
+                        <Plus size={12} weight="bold" />
+                        {item.kind}: {item.label}
+                      </Button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
             <ImageDropzone

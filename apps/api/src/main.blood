@@ -126,15 +126,17 @@ pub fn endpoints(max_upload_bytes: u64) -> Vec<http.Endpoint> {
         http.Endpoint { method: .Options, path: "/api/public/lookup/{code}", summary: "CORS preflight", status: 204 },
         http.Endpoint { method: .Get, path: "/api/ai/models", summary: "List available models from configured AI provider", status: 200 },
 
-        // PostgreSQL-backed AI import queue (indices 98..105; keep 81..96 unchanged)
-        http.Endpoint { method: .Post, path: "/api/ai/queue", summary: "Enqueue photo for background AI identification", status: 201, max_body: .Some(max_upload_bytes + 1_048_576u64) },
+        // PostgreSQL-backed AI import queue (indices 98..107; keep 81..96 unchanged)
+        http.Endpoint { method: .Post, path: "/api/ai/queue", summary: "Enqueue photo(s) for one car for background AI identification", status: 201, max_body: .Some(max_upload_bytes * 4u64 + 1_048_576u64) },
         http.Endpoint { method: .Get, path: "/api/ai/queue", summary: "List AI import queue jobs and counts", status: 200 },
         http.Endpoint { method: .Get, path: "/api/ai/queue/{id}", summary: "Get AI import queue job detail", status: 200 },
         http.Endpoint { method: .Post, path: "/api/ai/queue/{id}/approve", summary: "Approve AI import job and create car", status: 201 },
         http.Endpoint { method: .Post, path: "/api/ai/queue/{id}/retry", summary: "Retry failed or needs_review AI import job", status: 200 },
         http.Endpoint { method: .Delete, path: "/api/ai/queue/{id}", summary: "Delete AI import job", status: 204 },
-        http.Endpoint { method: .Get, path: "/api/ai/queue/{id}/media/thumb", summary: "Serve thumbnail for queued AI import job", status: 200 },
-        http.Endpoint { method: .Get, path: "/api/ai/queue/{id}/media/original", summary: "Serve original image for queued AI import job", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/ai/queue/{id}/media/thumb", summary: "Serve primary thumbnail for queued AI import job", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/ai/queue/{id}/media/original", summary: "Serve primary original image for queued AI import job", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/ai/queue/{id}/images/{imageId}/thumb", summary: "Serve thumbnail for specific image in queued job", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/ai/queue/{id}/images/{imageId}/original", summary: "Serve original for specific image in queued job", status: 200 },
     ]
 }
 
@@ -295,6 +297,8 @@ pub layer CastlineApp(
                 103u32 => handle_delete_ai_job(req, cfg, req_id),
                 104u32 => handle_serve_ai_job_media(req, cfg, req_id, true),
                 105u32 => handle_serve_ai_job_media(req, cfg, req_id, false),
+                106u32 => handle_serve_ai_job_image_media(req, cfg, req_id, true),
+                107u32 => handle_serve_ai_job_image_media(req, cfg, req_id, false),
                 _ => json_error(404, "not_found", "route not found", req_id),
             }
         }
@@ -324,7 +328,7 @@ pub fn main() -> u8 {
                     defer signals.close() ?? ()
                     let opts = http.ServeOptions {
                         addr: cfg.host_addr,
-                        config: http.Config { max_body: cfg.max_upload_bytes + 1_048_576u64 },
+                        config: http.Config { max_body: cfg.max_upload_bytes * 4u64 + 1_048_576u64 },
                         drain_ms: 5000,
                     }
                     let fetch_cfg = http.ClientFetchConfig {

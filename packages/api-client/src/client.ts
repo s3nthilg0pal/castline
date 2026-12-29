@@ -44,6 +44,7 @@ export type AiStatusResponse = components['schemas']['AiStatusResponse'];
 export type AiModelsResponse = components['schemas']['AiModelsResponse'];
 export type AiQueueJobStatus = components['schemas']['AiQueueJobStatus'];
 export type AiQueueCounts = components['schemas']['AiQueueCounts'];
+export type AiQueueJobImage = components['schemas']['AiQueueJobImage'];
 export type AiQueueJob = components['schemas']['AiQueueJob'];
 export type AiQueueListResponse = components['schemas']['AiQueueListResponse'];
 export type CarIdentifyResponse = components['schemas']['CarIdentifyResponse'];
@@ -135,6 +136,16 @@ export function getAiQueueMediaUrl(
 ): string {
   const prefix = baseUrl.replace(/\/$/, '');
   return `${prefix}/api/ai/queue/${encodeURIComponent(jobId)}/media/${variant}`;
+}
+
+export function getAiQueueJobImageUrl(
+  jobId: string,
+  imageId: string,
+  variant: 'thumb' | 'original' = 'thumb',
+  baseUrl = '',
+): string {
+  const prefix = baseUrl.replace(/\/$/, '');
+  return `${prefix}/api/ai/queue/${encodeURIComponent(jobId)}/images/${encodeURIComponent(imageId)}/${variant}`;
 }
 
 export function createApiClient(options: ApiClientOptions = {}) {
@@ -249,7 +260,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
         request<AiQueueListResponse>(`/api/ai/queue${buildQueryString({ status })}`),
       get: (id: string) => request<AiQueueJob>(`/api/ai/queue/${encodeURIComponent(id)}`),
       enqueue: (
-        file: File | Blob,
+        input: File | Blob | Array<{ file: File | Blob; filename?: string }>,
         opts?: {
           filename?: string;
           defaultLocationId?: string;
@@ -258,7 +269,13 @@ export function createApiClient(options: ApiClientOptions = {}) {
         },
       ): Promise<AiQueueJob> => {
         const fd = new FormData();
-        fd.append('file', file, opts?.filename ?? 'photo.jpg');
+        if (Array.isArray(input)) {
+          for (const item of input) {
+            fd.append('file', item.file, item.filename ?? 'photo.jpg');
+          }
+        } else {
+          fd.append('file', input, opts?.filename ?? 'photo.jpg');
+        }
         if (opts?.defaultLocationId) {
           fd.append('default_location_id', opts.defaultLocationId);
         }

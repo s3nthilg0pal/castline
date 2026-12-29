@@ -264,7 +264,7 @@ export function QueuePage() {
                       href={getAiQueueMediaUrl(job.id, 'original')}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="block h-16 w-24 shrink-0 overflow-hidden rounded-md border border-border bg-muted"
+                      className="relative block h-16 w-24 shrink-0 overflow-hidden rounded-md border border-border bg-muted"
                       title="Open original photo"
                     >
                       <img
@@ -273,6 +273,11 @@ export function QueuePage() {
                         loading="lazy"
                         className="h-full w-full object-cover"
                       />
+                      {job.image_count > 1 && (
+                        <span className="absolute bottom-1 right-1 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white tabular-nums">
+                          {job.image_count}
+                        </span>
+                      )}
                     </a>
 
                     <div className="min-w-0 flex-1 space-y-1">
