@@ -251,13 +251,15 @@ SERVER_PID=""
 [ "$EXIT_RC" = "0" ]
 grep -q '"event":"shutdown","service":"castline-api","status":"clean"' "$SERVER_LOG"
 
-echo "[21/21] Testing AI vision identification with mock OpenAI-compatible server..."
+echo "[21/22] Testing AI vision identification and PostgreSQL AI import queue..."
 MOCK_AI_PID=""
 AI_SERVER_LOG="$(mktemp /tmp/castline-ai-server.XXXXXX.log)"
 MOCK_AI_PY="$(mktemp /tmp/castline-mock-ai.XXXXXX.py)"
 cat >"$MOCK_AI_PY" <<'PY'
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
+
+CALL_COUNT = 0
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
@@ -271,23 +273,28 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(resp)
     def do_POST(self):
+        global CALL_COUNT
+        CALL_COUNT += 1
         ln = int(self.headers.get('Content-Length', '0'))
         body = json.loads(self.rfile.read(ln).decode('utf-8'))
         assert self.path == '/v1/chat/completions', f'bad path {self.path}'
         assert self.headers.get('Authorization') == 'Bearer test-key'
         assert body['model'] == 'mock-vision-1'
+        # Calls 1 & 2 return high confidence (sync identify + queue auto_create); call 3+ returns medium (needs_review).
+        conf = "high" if CALL_COUNT <= 2 else "medium"
+        model_name = "911 GT3 RS" if CALL_COUNT <= 2 else "Skyline GT-R"
         content = json.dumps({
-            "vehicle_manufacturer": "Porsche",
-            "vehicle_model": "911 GT3 RS",
-            "vehicle_generation": "992",
-            "vehicle_year": 2023,
-            "colour": "Guards Red",
+            "vehicle_manufacturer": "Porsche" if CALL_COUNT <= 2 else "Nissan",
+            "vehicle_model": model_name,
+            "vehicle_generation": "992" if CALL_COUNT <= 2 else "R34",
+            "vehicle_year": 2023 if CALL_COUNT <= 2 else 1999,
+            "colour": "Guards Red" if CALL_COUNT <= 2 else "Bayside Blue",
             "diecast_manufacturer": "Mini GT",
             "scale": "1:64",
             "edition": "Limited Edition",
             "packaging_type": "Box",
-            "confidence": "high",
-            "notes": "Identified from blister card text"
+            "confidence": conf,
+            "notes": f"Mock AI call #{CALL_COUNT}"
         })
         resp = json.dumps({"choices": [{"message": {"content": content}}]}).encode('utf-8')
         self.send_response(200)
@@ -325,10 +332,91 @@ assert d['matched_diecast_manufacturer_id'] is not None, d
 assert d['matched_scale_id'] is not None, d
 assert d['matched_edition_id'] is not None, d
 "
-kill -TERM "$SERVER_PID" && wait "$SERVER_PID" || true
+
+echo "[22/22] Testing PostgreSQL AI import queue (auto_create, needs_review -> approve, retry, delete safety)..."
+JOB1_JSON="$(curl -fsS "${AUTH[@]}" -X POST -F "file=@${TMP_PNG};type=image/png" -F "is_public=false" "${BASE}/api/ai/queue")"
+JOB1_ID="$(echo "$JOB1_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['status']=='queued' and d['is_public'] is False, d; print(d['id'])")"
+AUTO_CAR_ID=""
+for _ in $(seq 1 60); do
+  J1="$(curl -fsS "${AUTH[@]}" "${BASE}/api/ai/queue/${JOB1_ID}")"
+  ST="$(echo "$J1" | python3 -c "import sys,json; print(json.load(sys.stdin)['status'])")"
+  if [ "$ST" = "auto_created" ]; then
+    AUTO_CAR_ID="$(echo "$J1" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['created_car_id'] and d['confidence']=='high', d; print(d['created_car_id'])")"
+    break
+  fi
+  if [ "$ST" = "failed" ] || [ "$ST" = "needs_review" ]; then
+    echo "Job 1 ended in unexpected status: $J1" >&2
+    exit 1
+  fi
+  sleep 0.1
+done
+[ -n "$AUTO_CAR_ID" ]
+AUTO_IMG_ID="$(curl -fsS "${AUTH[@]}" "${BASE}/api/cars/${AUTO_CAR_ID}" | python3 -c "
+import sys, json
+d = json.load(sys.stdin)
+assert d['vehicle_model'] == '911 GT3 RS', d
+assert d['is_public'] is False, d
+assert len(d['images']) == 1 and d['images'][0]['is_primary'] is True, d
+print(d['images'][0]['id'])
+")"
+
+# Job 2 returns medium confidence -> must land in needs_review
+JOB2_ID="$(curl -fsS "${AUTH[@]}" -X POST -F "file=@${TMP_PNG};type=image/png" "${BASE}/api/ai/queue" | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")"
+for _ in $(seq 1 60); do
+  J2="$(curl -fsS "${AUTH[@]}" "${BASE}/api/ai/queue/${JOB2_ID}")"
+  ST2="$(echo "$J2" | python3 -c "import sys,json; print(json.load(sys.stdin)['status'])")"
+  if [ "$ST2" = "needs_review" ]; then
+    echo "$J2" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['created_car_id'] is None and d['extracted']['vehicle_model']=='Skyline GT-R', d"
+    break
+  fi
+  if [ "$ST2" = "failed" ] || [ "$ST2" = "auto_created" ]; then
+    echo "Job 2 ended in unexpected status: $J2" >&2
+    exit 1
+  fi
+  sleep 0.1
+done
+[ "$ST2" = "needs_review" ]
+curl -fsS "${AUTH[@]}" "${BASE}/api/ai/queue/${JOB2_ID}/media/thumb" -o "$TMP_THUMB"
+python3 -c "b=open('${TMP_THUMB}','rb').read(3); assert b==b'\xff\xd8\xff', f'not jpeg: {b!r}'"
+
+# Retry resets needs_review back to queued, let it process again back to needs_review
+curl -fsS "${AUTH[@]}" -X POST "${BASE}/api/ai/queue/${JOB2_ID}/retry" | python3 -c "import sys,json; assert json.load(sys.stdin)['status']=='queued'"
+for _ in $(seq 1 60); do
+  ST2="$(curl -fsS "${AUTH[@]}" "${BASE}/api/ai/queue/${JOB2_ID}" | python3 -c "import sys,json; print(json.load(sys.stdin)['status'])")"
+  [ "$ST2" = "needs_review" ] && break
+  sleep 0.1
+done
+[ "$ST2" = "needs_review" ]
+
+# Approve Job 2 -> creates car with primary image, marks job completed
+APPROVED_CAR_ID="$(curl -fsS "${AUTH[@]}" -X POST -H 'Content-Type: application/json' -d "{\"vehicle_model\":\"Skyline GT-R\",\"diecast_manufacturer_id\":\"${MINI_GT_ID}\"}" "${BASE}/api/ai/queue/${JOB2_ID}/approve" | python3 -c "
+import sys, json
+d = json.load(sys.stdin)
+assert d['vehicle_model'] == 'Skyline GT-R', d
+assert len(d['images']) == 1 and d['images'][0]['is_primary'] is True, d
+print(d['id'])
+")"
+curl -fsS "${AUTH[@]}" "${BASE}/api/ai/queue/${JOB2_ID}" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['status']=='completed' and d['created_car_id']=='${APPROVED_CAR_ID}', d"
+curl -fsS "${AUTH[@]}" "${BASE}/api/ai/queue" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['counts']['auto_created']==1 and d['counts']['completed']==1, d"
+
+# Deleting Job 1 must preserve the auto-created car's image on disk!
+[ "$(curl -sS "${AUTH[@]}" -o /dev/null -w '%{http_code}' -X DELETE "${BASE}/api/ai/queue/${JOB1_ID}")" = "204" ]
+curl -fsS "${AUTH[@]}" "${BASE}/api/media/cars/${AUTO_IMG_ID}/thumb" -o "$TMP_THUMB"
+python3 -c "b=open('${TMP_THUMB}','rb').read(3); assert b==b'\xff\xd8\xff', f'not jpeg after job delete: {b!r}'"
+[ "$(curl -sS "${AUTH[@]}" -o /dev/null -w '%{http_code}' -X DELETE "${BASE}/api/ai/queue/${JOB2_ID}")" = "204" ]
+[ "$(curl -sS "${AUTH[@]}" -o /dev/null -w '%{http_code}' -X DELETE "${BASE}/api/cars/${AUTO_CAR_ID}")" = "204" ]
+[ "$(curl -sS "${AUTH[@]}" -o /dev/null -w '%{http_code}' -X DELETE "${BASE}/api/cars/${APPROVED_CAR_ID}")" = "204" ]
+
+kill -TERM "$SERVER_PID" && wait "$SERVER_PID"
+AI_EXIT_RC=$?
 SERVER_PID=""
+[ "$AI_EXIT_RC" = "0" ]
+grep -q '"event":"ai_queue_worker_started"' "$AI_SERVER_LOG"
+grep -q '"event":"ai_queue_worker_stopped"' "$AI_SERVER_LOG"
+grep -q '"event":"shutdown","service":"castline-api","status":"clean"' "$AI_SERVER_LOG"
+
 kill "$MOCK_AI_PID" 2>/dev/null || true
 wait "$MOCK_AI_PID" 2>/dev/null || true
 rm -f "$AI_SERVER_LOG" "$MOCK_AI_PY" /tmp/castline-mock-ai.log
 
-echo "ALL PHASE 1 + 2A + 3A + AI API INTEGRATION TESTS PASSED (21/21)!"
+echo "ALL PHASE 1 + 2A + 3A + AI + QUEUE API INTEGRATION TESTS PASSED (22/22)!"

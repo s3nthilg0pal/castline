@@ -9,6 +9,7 @@ import {
   Moon,
   Plus,
   QrCode,
+  Sparkle,
   SquaresFour,
   Stack,
   Sun,
@@ -86,6 +87,7 @@ export function CommandPalette({
     () =>
       [
         { label: 'My Garage', to: '/' as const, icon: CarProfile, shortcut: 'G' },
+        { label: 'AI Jobs', to: '/queue' as const, icon: Sparkle, shortcut: '' },
         { label: 'Favourites', to: '/favourites' as const, icon: Heart, shortcut: 'F' },
         {
           label: 'Smart Collections',

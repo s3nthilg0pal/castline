@@ -1185,6 +1185,120 @@ components:
           type: string
           nullable: true
 
+    AiQueueJobStatus:
+      type: string
+      enum: [queued, processing, auto_created, needs_review, completed, failed]
+
+    AiQueueCounts:
+      type: object
+      required: [queued, processing, needs_review, auto_created, completed, failed, total]
+      properties:
+        queued:
+          type: integer
+        processing:
+          type: integer
+        needs_review:
+          type: integer
+        auto_created:
+          type: integer
+        completed:
+          type: integer
+        failed:
+          type: integer
+        total:
+          type: integer
+
+    AiQueueJob:
+      type: object
+      required:
+        [
+          id,
+          status,
+          mime_type,
+          byte_size,
+          width,
+          height,
+          thumb_url,
+          original_url,
+          is_public,
+          attempts,
+          max_attempts,
+          created_at,
+          updated_at,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/AiQueueJobStatus'
+        original_filename:
+          type: string
+          nullable: true
+        mime_type:
+          type: string
+        byte_size:
+          type: integer
+        width:
+          type: integer
+        height:
+          type: integer
+        thumb_url:
+          type: string
+        original_url:
+          type: string
+        default_location_id:
+          type: string
+          format: uuid
+          nullable: true
+        default_location_name:
+          type: string
+          nullable: true
+        is_public:
+          type: boolean
+        attempts:
+          type: integer
+        max_attempts:
+          type: integer
+        confidence:
+          type: string
+          nullable: true
+        model_used:
+          type: string
+          nullable: true
+        extracted:
+          allOf:
+            - $ref: '#/components/schemas/CarIdentifyResponse'
+          nullable: true
+        error_message:
+          type: string
+          nullable: true
+        created_car_id:
+          type: string
+          format: uuid
+          nullable: true
+        created_car_model:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+        updated_at:
+          type: string
+        completed_at:
+          type: string
+          nullable: true
+
+    AiQueueListResponse:
+      type: object
+      required: [items, counts]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AiQueueJob'
+        counts:
+          $ref: '#/components/schemas/AiQueueCounts'
+
     CarIdentifyResponse:
       type: object
       required: [model_used]
@@ -2895,6 +3009,157 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AiModelsResponse'
+
+  /api/ai/queue:
+    get:
+      operationId: listAiQueueJobs
+      parameters:
+        - in: query
+          name: status
+          schema:
+            type: string
+        - in: query
+          name: limit
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: AI import queue jobs and status counts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiQueueListResponse'
+    post:
+      operationId: enqueueAiJob
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                default_location_id:
+                  type: string
+                  format: uuid
+                is_public:
+                  type: boolean
+      responses:
+        '201':
+          description: Enqueued AI import job
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiQueueJob'
+
+  /api/ai/queue/{id}:
+    get:
+      operationId: getAiQueueJob
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: AI import job detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiQueueJob'
+        '404':
+          description: Job not found
+    delete:
+      operationId: deleteAiQueueJob
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Job removed
+
+  /api/ai/queue/{id}/approve:
+    post:
+      operationId: approveAiQueueJob
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCarRequest'
+      responses:
+        '201':
+          description: Created car from queued import job
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CarDetail'
+        '409':
+          description: Job already created a car
+
+  /api/ai/queue/{id}/retry:
+    post:
+      operationId: retryAiQueueJob
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Re-queued AI import job
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiQueueJob'
+        '409':
+          description: Job cannot be retried in current state
+
+  /api/ai/queue/{id}/media/thumb:
+    get:
+      operationId: getAiQueueJobThumb
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Thumbnail JPEG image for queued job
+
+  /api/ai/queue/{id}/media/original:
+    get:
+      operationId: getAiQueueJobOriginal
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Original image for queued job
 
   /api/cars/identify:
     post:

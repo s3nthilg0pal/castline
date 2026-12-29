@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useForm } from '@tanstack/react-form';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -7,10 +7,17 @@ import {
   ArrowSquareOut,
   MagnifyingGlass,
   Plus,
+  Sparkle,
   WarningCircle,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
-import type { CarDetail, CarIdentifyResponse, WikiSearchItem } from '@castline/api-client';
+import {
+  getAiQueueMediaUrl,
+  type CarDetail,
+  type CarIdentifyResponse,
+  type WikiSearchItem,
+} from '@castline/api-client';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -28,6 +35,7 @@ import { Combobox } from '@/components/shared/combobox';
 import { api } from '@/lib/api';
 import { queryKeys } from '@/lib/query-keys';
 import {
+  aiQueueJobQueryOptions,
   customAttributesQueryOptions,
   duplicateCarsQueryOptions,
   settingsQueryOptions,
@@ -98,11 +106,20 @@ function detailToFormValues(car: CarDetail): CarFormValues {
   };
 }
 
-export function CarFormPage({ existing }: { existing?: CarDetail }) {
+export function CarFormPage({
+  existing,
+  queueJobId,
+}: {
+  existing?: CarDetail;
+  queueJobId?: string;
+}) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const settings = useQuery(settingsQueryOptions());
   const customAttrsQuery = useQuery(customAttributesQueryOptions());
+  const queueJobQuery = useQuery(aiQueueJobQueryOptions(queueJobId ?? ''));
+  const queueJob = queueJobId ? queueJobQuery.data : undefined;
+  const appliedQueueJobRef = useRef<string | null>(null);
   const customAttrDefs = customAttrsQuery.data ?? [];
   const [files, setFiles] = useState<File[]>([]);
   const [progress, setProgress] = useState<Record<string, number>>({});
@@ -128,7 +145,9 @@ export function CarFormPage({ existing }: { existing?: CarDetail }) {
       try {
         const saved = existing
           ? await api.cars.update(existing.id, carFormToUpdatePayload(value))
-          : await api.cars.create(carFormToCreatePayload(value));
+          : queueJobId
+            ? await api.aiQueue.approve(queueJobId, carFormToCreatePayload(value))
+            : await api.cars.create(carFormToCreatePayload(value));
 
         for (let i = 0; i < files.length; i++) {
           const raw = files[i];
@@ -137,7 +156,7 @@ export function CarFormPage({ existing }: { existing?: CarDetail }) {
           try {
             const normalized = await normalizeImageForUpload(raw);
             await api.carImages.upload(saved.id, normalized, {
-              isPrimary: !existing && i === 0,
+              isPrimary: !existing && !queueJobId && i === 0,
               filename: raw.name,
               onProgress: (pct) => setProgress((prev) => ({ ...prev, [key]: pct })),
             });
@@ -147,6 +166,10 @@ export function CarFormPage({ existing }: { existing?: CarDetail }) {
         }
 
         await qc.invalidateQueries({ queryKey: queryKeys.cars.all });
+        if (queueJobId) {
+          await qc.invalidateQueries({ queryKey: queryKeys.aiQueue.all });
+          await qc.invalidateQueries({ queryKey: queryKeys.locations.all });
+        }
         toast.success(existing ? 'Changes saved' : `Added ${saved.vehicle_model}`);
 
         if (!existing && saveAnother) {
@@ -236,6 +259,19 @@ export function CarFormPage({ existing }: { existing?: CarDetail }) {
       }
     }
   };
+
+  // Pre-fill existing car creation form once when arriving from an AI job.
+  useEffect(() => {
+    if (!queueJob || existing || appliedQueueJobRef.current === queueJob.id) return;
+    appliedQueueJobRef.current = queueJob.id;
+    if (queueJob.default_location_id) {
+      form.setFieldValue('location_id', queueJob.default_location_id);
+    }
+    form.setFieldValue('is_public', queueJob.is_public);
+    if (queueJob.extracted) {
+      applyAiResult(queueJob.extracted);
+    }
+  }, [queueJob, existing]);
 
   const selectedBrandName =
     ref.diecastManufacturers.find((m) => m.id === form.state.values.diecast_manufacturer_id)
@@ -356,11 +392,11 @@ export function CarFormPage({ existing }: { existing?: CarDetail }) {
         <div>
           <Button variant="ghost" size="sm" className="-ml-2 mb-1" asChild>
             <Link
-              to={existing ? '/cars/$carId' : '/'}
+              to={existing ? '/cars/$carId' : queueJobId ? '/queue' : '/'}
               params={existing ? { carId: existing.id } : undefined}
             >
               <ArrowLeft size={14} />
-              {existing ? 'Back to car' : 'Back to garage'}
+              {existing ? 'Back to car' : queueJobId ? 'Back to AI jobs' : 'Back to garage'}
             </Link>
           </Button>
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">
@@ -409,20 +445,84 @@ export function CarFormPage({ existing }: { existing?: CarDetail }) {
             <CardTitle>Photographs</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
+            {queueJob && (
+              <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/40 p-3 sm:flex-row sm:items-start">
+                <a
+                  href={getAiQueueMediaUrl(queueJob.id, 'original')}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="block h-24 w-36 shrink-0 overflow-hidden rounded-md border border-border bg-muted"
+                  title="Open original photo"
+                >
+                  <img
+                    src={getAiQueueMediaUrl(queueJob.id, 'thumb')}
+                    alt={queueJob.original_filename ?? 'Queued photo'}
+                    className="h-full w-full object-cover"
+                  />
+                </a>
+                <div className="min-w-0 flex-1 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Sparkle size={14} weight="fill" className="shrink-0 text-primary" />
+                    <span className="font-semibold text-foreground">
+                      From AI job (will attach as primary photo)
+                    </span>
+                    {queueJob.confidence && (
+                      <Badge variant="outline" className="capitalize text-[10px]">
+                        {queueJob.confidence} confidence
+                      </Badge>
+                    )}
+                    {queueJob.model_used && (
+                      <span className="text-muted-foreground">{queueJob.model_used}</span>
+                    )}
+                  </div>
+                  {queueJob.error_message && (
+                    <p className="text-amber-800 dark:text-amber-300">{queueJob.error_message}</p>
+                  )}
+                  {unmatchedAiItems.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <span className="text-[11px] text-muted-foreground">Add missing:</span>
+                      {unmatchedAiItems.map((item) => (
+                        <Button
+                          key={item.key}
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 text-[11px]"
+                          onClick={() =>
+                            void item.onCreate().catch((e) => toast.error((e as Error).message))
+                          }
+                        >
+                          <Plus size={12} weight="bold" />
+                          {item.kind}: {item.label}
+                        </Button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
             <ImageDropzone
               files={files}
               onChange={setFiles}
               disabled={form.state.isSubmitting}
               progress={progress}
             />
-            <AiIdentifyBar
-              files={files}
-              disabled={form.state.isSubmitting}
-              onApply={applyAiResult}
-              lastResult={aiResult}
-              unmatchedItems={unmatchedAiItems}
-              onDismissResult={() => setAiResult(null)}
-            />
+            {!queueJobId && (
+              <AiIdentifyBar
+                files={files}
+                disabled={form.state.isSubmitting}
+                defaultLocationId={vals.location_id || undefined}
+                isPublic={vals.is_public}
+                onQueued={() => {
+                  setFiles([]);
+                  void navigate({ to: '/queue' });
+                }}
+                onApply={applyAiResult}
+                lastResult={aiResult}
+                unmatchedItems={unmatchedAiItems}
+                onDismissResult={() => setAiResult(null)}
+              />
+            )}
           </CardContent>
         </Card>
 
@@ -1085,13 +1185,13 @@ export function CarFormPage({ existing }: { existing?: CarDetail }) {
         <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
           <Button variant="outline" asChild>
             <Link
-              to={existing ? '/cars/$carId' : '/'}
+              to={existing ? '/cars/$carId' : queueJobId ? '/queue' : '/'}
               params={existing ? { carId: existing.id } : undefined}
             >
               Cancel
             </Link>
           </Button>
-          {!existing && (
+          {!existing && !queueJobId && (
             <Button
               type="submit"
               variant="outline"

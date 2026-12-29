@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as FavouritesRouteImport } from './routes/favourites'
 import { Route as ManageRouteImport } from './routes/manage'
+import { Route as QueueRouteImport } from './routes/queue'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as CarsNewRouteImport } from './routes/cars/new'
 import { Route as SmartCollectionsIndexRouteImport } from './routes/smart-collections/index'
@@ -34,6 +35,11 @@ const FavouritesRoute = FavouritesRouteImport.update({
 const ManageRoute = ManageRouteImport.update({
   id: '/manage',
   path: '/manage',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const QueueRoute = QueueRouteImport.update({
+  id: '/queue',
+  path: '/queue',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SettingsRoute = SettingsRouteImport.update({
@@ -82,6 +88,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/favourites': typeof FavouritesRoute
   '/manage': typeof ManageRoute
+  '/queue': typeof QueueRoute
   '/settings': typeof SettingsRoute
   '/cars/new': typeof CarsNewRoute
   '/smart-collections/$collectionId': typeof SmartCollectionsCollectionIdRoute
@@ -95,6 +102,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/favourites': typeof FavouritesRoute
   '/manage': typeof ManageRoute
+  '/queue': typeof QueueRoute
   '/settings': typeof SettingsRoute
   '/cars/new': typeof CarsNewRoute
   '/smart-collections/$collectionId': typeof SmartCollectionsCollectionIdRoute
@@ -109,6 +117,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/favourites': typeof FavouritesRoute
   '/manage': typeof ManageRoute
+  '/queue': typeof QueueRoute
   '/settings': typeof SettingsRoute
   '/cars/new': typeof CarsNewRoute
   '/smart-collections/$collectionId': typeof SmartCollectionsCollectionIdRoute
@@ -124,6 +133,7 @@ export interface FileRouteTypes {
     | '/'
     | '/favourites'
     | '/manage'
+    | '/queue'
     | '/settings'
     | '/cars/new'
     | '/smart-collections/$collectionId'
@@ -137,6 +147,7 @@ export interface FileRouteTypes {
     | '/'
     | '/favourites'
     | '/manage'
+    | '/queue'
     | '/settings'
     | '/cars/new'
     | '/smart-collections/$collectionId'
@@ -150,6 +161,7 @@ export interface FileRouteTypes {
     | '/'
     | '/favourites'
     | '/manage'
+    | '/queue'
     | '/settings'
     | '/cars/new'
     | '/smart-collections/$collectionId'
@@ -164,6 +176,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   FavouritesRoute: typeof FavouritesRoute
   ManageRoute: typeof ManageRoute
+  QueueRoute: typeof QueueRoute
   SettingsRoute: typeof SettingsRoute
   CarsNewRoute: typeof CarsNewRoute
   SmartCollectionsCollectionIdRoute: typeof SmartCollectionsCollectionIdRoute
@@ -195,6 +208,13 @@ declare module '@tanstack/react-router' {
       path: '/manage'
       fullPath: '/manage'
       preLoaderRoute: typeof ManageRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/queue': {
+      id: '/queue'
+      path: '/queue'
+      fullPath: '/queue'
+      preLoaderRoute: typeof QueueRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings': {
@@ -260,6 +280,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   FavouritesRoute: FavouritesRoute,
   ManageRoute: ManageRoute,
+  QueueRoute: QueueRoute,
   SettingsRoute: SettingsRoute,
   CarsNewRoute: CarsNewRoute,
   SmartCollectionsCollectionIdRoute: SmartCollectionsCollectionIdRoute,

@@ -571,36 +571,51 @@ pub fn handle_ai_models(cfg: AppConfig, req_id: str) -> http.Response needs { sq
     })
 }
 
-pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> http.Response needs { sql.Db, http.Client } {
-    let eff = resolve_effective_ai_config(cfg) catch { err => return map_sql_error(err, req_id) }
+pub enum IdentifyError {
+    NotConfigured(str),
+    InvalidImage(str),
+    ConfigError(str),
+    RateLimited(str),
+    ProviderError(str),
+    BadResponse(str),
+    DbError(sql.Error),
+}
+
+pub fn identify_error_message(err: IdentifyError) -> str {
+    match err {
+        .NotConfigured(m) => m.clone(),
+        .InvalidImage(m) => m.clone(),
+        .ConfigError(m) => m.clone(),
+        .RateLimited(m) => m.clone(),
+        .ProviderError(m) => m.clone(),
+        .BadResponse(m) => m.clone(),
+        .DbError(e) => std.text.show(e),
+    }
+}
+
+pub fn identify_error_retryable(err: IdentifyError) -> bool {
+    match err {
+        .RateLimited(_) => true,
+        .ProviderError(_) => true,
+        .BadResponse(_) => true,
+        .DbError(_) => true,
+        .NotConfigured(_) => false,
+        .InvalidImage(_) => false,
+        .ConfigError(_) => false,
+    }
+}
+
+pub fn identify_car_from_bytes(img_bytes: [u8], cfg: AppConfig) -> CarIdentifyResponseDto needs { sql.Db, http.Client } fails { IdentifyError } {
+    let eff = resolve_effective_ai_config(cfg) catch { err => fail .DbError(err) }
     if eff.base_url.is_empty() {
-        return json_error(503, "ai_not_configured", "AI photo identification is not configured. Set a provider in Settings or configure AI_BASE_URL.", req_id)
+        fail .NotConfigured("AI photo identification is not configured. Set a provider in Settings or configure AI_BASE_URL.")
     }
 
-    let ct = req.header("Content-Type") ?? ""
-    let parts = parse_multipart(req.body_bytes(), ct, 4) catch {
-        err => return json_error(400, "invalid_multipart", std.text.show(err), req_id),
-    }
-    let file_idx: Option<u64> = .None
-    for i in 0..parts.len() {
-        let .Some(p) = parts.get_view(i) else { continue }
-        if p.name == "file" {
-            file_idx = .Some(i)
-        }
-    }
-    let .Some(idx) = file_idx else {
-        return json_error(400, "missing_file", "multipart form must include a 'file' field", req_id)
-    }
-    let .Some(file_part) = parts.get_view(idx) else {
-        return json_error(400, "missing_file", "multipart file part unavailable", req_id)
-    }
-
-    let img_bytes = file_part.data.view_of()
     let _ = validate_and_inspect(img_bytes, cfg.max_upload_bytes) catch {
-        err => return json_error(422, "invalid_image", std.text.show(err), req_id),
+        err => fail .InvalidImage(std.text.show(err)),
     }
     let resized = generate_thumbnail_jpeg(img_bytes, AI_IMAGE_MAX_EDGE) catch {
-        err => return json_error(422, "invalid_image", std.text.show(err), req_id),
+        err => fail .InvalidImage(std.text.show(err)),
     }
 
     let b64 = std.enc.base64_str(resized.view_of(), .Standard)
@@ -620,14 +635,14 @@ pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> ht
 
     let client_req = if !eff.api_key.is_empty() {
         base_req.with_bearer(eff.api_key) catch {
-            err => return json_error(500, "ai_config_error", "invalid API key header format: ${std.text.show(err)}", req_id),
+            err => fail .ConfigError("invalid API key header format: ${std.text.show(err)}"),
         }
     } else {
         base_req
     }
 
     let resp = http.Client.execute(client_req) catch {
-        err => return json_error(502, "ai_provider_error", "AI vision provider request failed: ${err.describe()}", req_id),
+        err => fail .ProviderError("AI vision provider request failed: ${err.describe()}"),
     }
     if resp.status < 200u16 || resp.status >= 300u16 {
         let detail: Option<str> = try {
@@ -640,27 +655,27 @@ pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> ht
                 .Some(d) => "AI vision provider rate-limited or out of quota (HTTP 429): $d",
                 .None => "AI vision provider rate-limited or out of quota (HTTP 429)",
             }
-            return json_error(429, "ai_rate_limited", msg, req_id)
+            fail .RateLimited(msg)
         }
         let msg = match detail {
             .Some(d) => "AI vision provider returned HTTP ${resp.status}: $d",
             .None => "AI vision provider returned HTTP ${resp.status}",
         }
-        return json_error(502, "ai_provider_error", msg, req_id)
+        fail .ProviderError(msg)
     }
 
     let chat_resp = resp.json<OpenAiChatResponse>() catch {
-        err => return json_error(502, "ai_bad_response", "AI provider returned invalid JSON: ${err.describe()}", req_id),
+        err => fail .BadResponse("AI provider returned invalid JSON: ${err.describe()}"),
     }
     let .Some(first_choice) = chat_resp.choices.get_view(0) else {
-        return json_error(502, "ai_bad_response", "AI provider returned no completion choices", req_id)
+        fail .BadResponse("AI provider returned no completion choices")
     }
     let .Some(raw_content) = first_choice.message.content else {
-        return json_error(502, "ai_bad_response", "AI provider returned empty message content", req_id)
+        fail .BadResponse("AI provider returned empty message content")
     }
 
     let extract = parse_ai_car_extract(raw_content) catch {
-        err => return json_error(502, "ai_bad_response", "AI model did not return valid car metadata JSON: ${err.format()}", req_id),
+        err => fail .BadResponse("AI model did not return valid car metadata JSON: ${err.format()}"),
     }
 
     let vm_name = clean_opt_text(extract.vehicle_manufacturer)
@@ -673,7 +688,7 @@ pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> ht
     let matched_vm_id: Option<str> = match vm_name {
         .Some(n) => {
             let row = sql"SELECT id::text AS id FROM vehicle_manufacturers WHERE lower(btrim(name)) = lower(btrim($n)) LIMIT 1".query_opt<IdRow>() catch {
-                err => return map_sql_error(err, req_id),
+                err => fail .DbError(err),
             }
             match row { .Some(r) => .Some(r.id), .None => .None }
         },
@@ -682,7 +697,7 @@ pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> ht
     let matched_dm_id: Option<str> = match dm_name {
         .Some(n) => {
             let row = sql"SELECT id::text AS id FROM diecast_manufacturers WHERE lower(btrim(name)) = lower(btrim($n)) LIMIT 1".query_opt<IdRow>() catch {
-                err => return map_sql_error(err, req_id),
+                err => fail .DbError(err),
             }
             match row { .Some(r) => .Some(r.id), .None => .None }
         },
@@ -691,7 +706,7 @@ pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> ht
     let matched_scale_id: Option<str> = match scale_label {
         .Some(n) => {
             let row = sql"SELECT id::text AS id FROM scales WHERE lower(btrim(label)) = lower(btrim($n)) LIMIT 1".query_opt<IdRow>() catch {
-                err => return map_sql_error(err, req_id),
+                err => fail .DbError(err),
             }
             match row { .Some(r) => .Some(r.id), .None => .None }
         },
@@ -701,10 +716,10 @@ pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> ht
         .Some(n) => {
             let row = match matched_dm_id {
                 .Some(dm_id) => sql"SELECT id::text AS id FROM series WHERE diecast_manufacturer_id = CAST($dm_id AS uuid) AND lower(btrim(name)) = lower(btrim($n)) LIMIT 1".query_opt<IdRow>() catch {
-                    err => return map_sql_error(err, req_id),
+                    err => fail .DbError(err),
                 },
                 .None => sql"SELECT id::text AS id FROM series WHERE lower(btrim(name)) = lower(btrim($n)) LIMIT 1".query_opt<IdRow>() catch {
-                    err => return map_sql_error(err, req_id),
+                    err => fail .DbError(err),
                 },
             }
             match row { .Some(r) => .Some(r.id), .None => .None }
@@ -714,7 +729,7 @@ pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> ht
     let matched_edition_id: Option<str> = match edition_name {
         .Some(n) => {
             let row = sql"SELECT id::text AS id FROM editions WHERE lower(btrim(name)) = lower(btrim($n)) LIMIT 1".query_opt<IdRow>() catch {
-                err => return map_sql_error(err, req_id),
+                err => fail .DbError(err),
             }
             match row { .Some(r) => .Some(r.id), .None => .None }
         },
@@ -723,7 +738,7 @@ pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> ht
     let matched_category_id: Option<str> = match category_name {
         .Some(n) => {
             let row = sql"SELECT id::text AS id FROM categories WHERE lower(btrim(name)) = lower(btrim($n)) LIMIT 1".query_opt<IdRow>() catch {
-                err => return map_sql_error(err, req_id),
+                err => fail .DbError(err),
             }
             match row { .Some(r) => .Some(r.id), .None => .None }
         },
@@ -747,7 +762,7 @@ pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> ht
         }
     }
 
-    http.Response.json(200, CarIdentifyResponseDto {
+    CarIdentifyResponseDto {
         vehicle_manufacturer: vm_name,
         vehicle_model: model_clean,
         vehicle_generation: clean_opt_text(extract.vehicle_generation),
@@ -777,5 +792,36 @@ pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> ht
         model_used: eff.model,
         wiki_url: wiki_url_opt,
         wiki_title: wiki_title_opt,
-    })
+    }
+}
+
+pub fn handle_identify_car(req: http.Request, cfg: AppConfig, req_id: str) -> http.Response needs { sql.Db, http.Client } {
+    let ct = req.header("Content-Type") ?? ""
+    let parts = parse_multipart(req.body_bytes(), ct, 4) catch {
+        err => return json_error(400, "invalid_multipart", std.text.show(err), req_id),
+    }
+    let file_idx: Option<u64> = .None
+    for i in 0..parts.len() {
+        let .Some(p) = parts.get_view(i) else { continue }
+        if p.name == "file" {
+            file_idx = .Some(i)
+        }
+    }
+    let .Some(idx) = file_idx else {
+        return json_error(400, "missing_file", "multipart form must include a 'file' field", req_id)
+    }
+    let .Some(file_part) = parts.get_view(idx) else {
+        return json_error(400, "missing_file", "multipart file part unavailable", req_id)
+    }
+
+    let result = identify_car_from_bytes(file_part.data.view_of(), cfg) catch {
+        IdentifyError.NotConfigured(msg) => return json_error(503, "ai_not_configured", msg, req_id),
+        IdentifyError.InvalidImage(msg) => return json_error(422, "invalid_image", msg, req_id),
+        IdentifyError.ConfigError(msg) => return json_error(500, "ai_config_error", msg, req_id),
+        IdentifyError.RateLimited(msg) => return json_error(429, "ai_rate_limited", msg, req_id),
+        IdentifyError.ProviderError(msg) => return json_error(502, "ai_provider_error", msg, req_id),
+        IdentifyError.BadResponse(msg) => return json_error(502, "ai_bad_response", msg, req_id),
+        IdentifyError.DbError(err) => return map_sql_error(err, req_id),
+    }
+    http.Response.json(200, result)
 }

@@ -1,0 +1,274 @@
+namespace castline_api
+
+// DTOs, SQL rows, and pure auto-create decision helpers for the PostgreSQL AI import queue.
+
+@derive(sql.Row)
+pub struct AiQueueJobRow {
+    pub id: str,
+    pub status: str,
+    pub storage_key: str,
+    pub thumb_key: str,
+    pub original_filename: Option<str>,
+    pub mime_type: str,
+    pub byte_size: i64,
+    pub width: i32,
+    pub height: i32,
+    pub default_location_id: Option<str>,
+    pub default_location_name: Option<str>,
+    pub is_public: bool,
+    pub attempts: i32,
+    pub max_attempts: i32,
+    pub confidence: Option<str>,
+    pub model_used: Option<str>,
+    pub extracted_data: Option<str>,
+    pub error_message: Option<str>,
+    pub created_car_id: Option<str>,
+    pub created_car_model: Option<str>,
+    pub created_at: str,
+    pub updated_at: str,
+    pub completed_at: Option<str>,
+}
+
+@derive(sql.Row)
+pub struct AiQueueStatusCountRow {
+    pub status: str,
+    pub cnt: i64,
+}
+
+@derive(sql.Row)
+pub struct AiQueueMediaRow {
+    pub storage_key: str,
+    pub thumb_key: str,
+    pub mime_type: str,
+}
+
+@derive(sql.Row)
+pub struct AiQueueDeleteRow {
+    pub storage_key: str,
+    pub thumb_key: str,
+    pub created_car_id: Option<str>,
+}
+
+@derive(sql.Row)
+pub struct AiQueueApproveLockRow {
+    pub id: str,
+    pub status: str,
+    pub storage_key: str,
+    pub thumb_key: str,
+    pub mime_type: str,
+    pub byte_size: i64,
+    pub width: i32,
+    pub height: i32,
+    pub created_car_id: Option<str>,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct AiQueueCountsDto {
+    pub queued: i64,
+    pub processing: i64,
+    pub needs_review: i64,
+    pub auto_created: i64,
+    pub completed: i64,
+    pub failed: i64,
+    pub total: i64,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct AiQueueJobDto {
+    pub id: str,
+    pub status: str,
+    pub original_filename: Option<str>,
+    pub mime_type: str,
+    pub byte_size: i64,
+    pub width: i32,
+    pub height: i32,
+    pub thumb_url: str,
+    pub original_url: str,
+    pub default_location_id: Option<str>,
+    pub default_location_name: Option<str>,
+    pub is_public: bool,
+    pub attempts: i32,
+    pub max_attempts: i32,
+    pub confidence: Option<str>,
+    pub model_used: Option<str>,
+    pub extracted: Option<CarIdentifyResponseDto>,
+    pub error_message: Option<str>,
+    pub created_car_id: Option<str>,
+    pub created_car_model: Option<str>,
+    pub created_at: str,
+    pub updated_at: str,
+    pub completed_at: Option<str>,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct AiQueueListResponseDto {
+    pub items: Vec<AiQueueJobDto>,
+    pub counts: AiQueueCountsDto,
+}
+
+pub fn ai_queue_row_to_dto(move r: AiQueueJobRow) -> AiQueueJobDto {
+    let extracted_opt: Option<CarIdentifyResponseDto> = match r.extracted_data {
+        .Some(raw) => {
+            let parsed = std.json.decode<CarIdentifyResponseDto>(raw) catch {
+                std.json.Bad { .. } => return AiQueueJobDto {
+                    id: r.id.clone(),
+                    status: r.status,
+                    original_filename: r.original_filename,
+                    mime_type: r.mime_type,
+                    byte_size: r.byte_size,
+                    width: r.width,
+                    height: r.height,
+                    thumb_url: "/api/ai/queue/${r.id}/media/thumb",
+                    original_url: "/api/ai/queue/${r.id}/media/original",
+                    default_location_id: r.default_location_id,
+                    default_location_name: r.default_location_name,
+                    is_public: r.is_public,
+                    attempts: r.attempts,
+                    max_attempts: r.max_attempts,
+                    confidence: r.confidence,
+                    model_used: r.model_used,
+                    extracted: .None,
+                    error_message: r.error_message,
+                    created_car_id: r.created_car_id,
+                    created_car_model: r.created_car_model,
+                    created_at: r.created_at,
+                    updated_at: r.updated_at,
+                    completed_at: r.completed_at,
+                },
+            }
+            .Some(parsed)
+        },
+        .None => .None,
+    }
+    let id_copy = r.id.clone()
+    AiQueueJobDto {
+        id: r.id,
+        status: r.status,
+        original_filename: r.original_filename,
+        mime_type: r.mime_type,
+        byte_size: r.byte_size,
+        width: r.width,
+        height: r.height,
+        thumb_url: "/api/ai/queue/${id_copy}/media/thumb",
+        original_url: "/api/ai/queue/${id_copy}/media/original",
+        default_location_id: r.default_location_id,
+        default_location_name: r.default_location_name,
+        is_public: r.is_public,
+        attempts: r.attempts,
+        max_attempts: r.max_attempts,
+        confidence: r.confidence,
+        model_used: r.model_used,
+        extracted: extracted_opt,
+        error_message: r.error_message,
+        created_car_id: r.created_car_id,
+        created_car_model: r.created_car_model,
+        created_at: r.created_at,
+        updated_at: r.updated_at,
+        completed_at: r.completed_at,
+    }
+}
+
+pub fn should_auto_create_from_identify(res: CarIdentifyResponseDto) -> bool {
+    if res.confidence != .Some("high") {
+        return false
+    }
+    let .Some(model) = res.vehicle_model else { return false }
+    if model.trim().is_empty() {
+        return false
+    }
+    let .Some(dm_id) = res.matched_diecast_manufacturer_id else { return false }
+    !dm_id.trim().is_empty()
+}
+
+pub fn build_auto_create_car_data(
+    res: CarIdentifyResponseDto,
+    default_location_id: Option<str>,
+    is_public: bool,
+) -> Option<ValidatedCarData> {
+    if !should_auto_create_from_identify(res) {
+        return .None
+    }
+    let .Some(model_raw) = res.vehicle_model else { return .None }
+    let .Some(dm_id_raw) = res.matched_diecast_manufacturer_id else { return .None }
+    let ref_links: str = match res.wiki_url {
+        .Some(u) => {
+            let trimmed = u.trim()
+            if trimmed.is_empty() {
+                "[]"
+            } else {
+                let enc = std.json.encode(trimmed)
+                "[$enc]"
+            }
+        },
+        .None => "[]",
+    }
+    let v_year: Option<i64> = match res.vehicle_year {
+        .Some(y) => .Some(y.to_i64()),
+        .None => .None,
+    }
+    let r_year: Option<i64> = match res.release_year {
+        .Some(y) => .Some(y.to_i64()),
+        .None => .None,
+    }
+    .Some(ValidatedCarData {
+        vehicle_model: model_raw.trim(),
+        diecast_manufacturer_id: dm_id_raw.trim(),
+        vehicle_manufacturer_id: res.matched_vehicle_manufacturer_id.clone(),
+        vehicle_generation: res.vehicle_generation.clone(),
+        vehicle_year: v_year,
+        category_id: res.matched_category_id.clone(),
+        colour: res.colour.clone(),
+        livery: res.livery.clone(),
+        country_of_origin: res.country_of_origin.clone(),
+        scale_id: res.matched_scale_id.clone(),
+        series_id: res.matched_series_id.clone(),
+        casting_number: res.casting_number.clone(),
+        product_number: res.product_number.clone(),
+        release_year: r_year,
+        edition_id: res.matched_edition_id.clone(),
+        variant: res.variant.clone(),
+        material: res.material.clone(),
+        production_quantity: .None,
+        production_number: .None,
+        packaging_type: res.packaging_type.clone(),
+        quantity: 1i64,
+        purchase_date: .None,
+        purchase_price: .None,
+        purchase_currency: "NZD",
+        purchased_from: .None,
+        vehicle_condition: .None,
+        packaging_condition: .None,
+        ownership_status: "owned",
+        location_id: default_location_id.clone(),
+        notes: res.notes.clone(),
+        reference_links: ref_links,
+        custom_attributes: "{}",
+        is_favourite: false,
+        is_public: is_public,
+        tag_ids: .None,
+    })
+}
+
+pub fn auto_create_review_hint(res: CarIdentifyResponseDto) -> Option<str> {
+    if res.confidence != .Some("high") {
+        return .None
+    }
+    let model_ok = match res.vehicle_model {
+        .Some(m) => !m.trim().is_empty(),
+        .None => false,
+    }
+    if !model_ok {
+        return .Some("High confidence, but vehicle model was missing — review to enter it.")
+    }
+    let dm_ok = match res.matched_diecast_manufacturer_id {
+        .Some(d) => !d.trim().is_empty(),
+        .None => false,
+    }
+    if !dm_ok {
+        match res.diecast_manufacturer {
+            .Some(name) => return .Some("High confidence, but diecast manufacturer '$name' is not in Manage yet — review to add it."),
+            .None => return .Some("High confidence, but diecast manufacturer was missing — review to select it."),
+        }
+    }
+    .None
+}

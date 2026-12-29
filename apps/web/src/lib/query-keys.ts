@@ -8,6 +8,11 @@ export const queryKeys = {
     status: ['ai', 'status'] as const,
     models: ['ai', 'models'] as const,
   },
+  aiQueue: {
+    all: ['ai-queue'] as const,
+    list: (status?: string) => ['ai-queue', 'list', status ?? 'all'] as const,
+    detail: (id: string) => ['ai-queue', 'detail', id] as const,
+  },
   cars: {
     all: ['cars'] as const,
     lists: () => [...queryKeys.cars.all, 'list'] as const,

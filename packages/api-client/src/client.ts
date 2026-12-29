@@ -42,6 +42,10 @@ export type UpdateLocationRequest = components['schemas']['UpdateLocationRequest
 export type QrPayload = components['schemas']['QrPayload'];
 export type AiStatusResponse = components['schemas']['AiStatusResponse'];
 export type AiModelsResponse = components['schemas']['AiModelsResponse'];
+export type AiQueueJobStatus = components['schemas']['AiQueueJobStatus'];
+export type AiQueueCounts = components['schemas']['AiQueueCounts'];
+export type AiQueueJob = components['schemas']['AiQueueJob'];
+export type AiQueueListResponse = components['schemas']['AiQueueListResponse'];
 export type CarIdentifyResponse = components['schemas']['CarIdentifyResponse'];
 export type WikiSearchItem = components['schemas']['WikiSearchItem'];
 export type WikiSearchResponse = components['schemas']['WikiSearchResponse'];
@@ -122,6 +126,15 @@ export function getLocationImageUrl(
 ): string {
   const prefix = baseUrl.replace(/\/$/, '');
   return `${prefix}/api/media/locations/${encodeURIComponent(imageId)}/${variant}`;
+}
+
+export function getAiQueueMediaUrl(
+  jobId: string,
+  variant: 'thumb' | 'original' = 'thumb',
+  baseUrl = '',
+): string {
+  const prefix = baseUrl.replace(/\/$/, '');
+  return `${prefix}/api/ai/queue/${encodeURIComponent(jobId)}/media/${variant}`;
 }
 
 export function createApiClient(options: ApiClientOptions = {}) {
@@ -229,6 +242,88 @@ export function createApiClient(options: ApiClientOptions = {}) {
     ai: {
       status: () => request<AiStatusResponse>('/api/ai/status'),
       models: () => request<AiModelsResponse>('/api/ai/models'),
+    },
+
+    aiQueue: {
+      list: (status?: string) =>
+        request<AiQueueListResponse>(`/api/ai/queue${buildQueryString({ status })}`),
+      get: (id: string) => request<AiQueueJob>(`/api/ai/queue/${encodeURIComponent(id)}`),
+      enqueue: (
+        file: File | Blob,
+        opts?: {
+          filename?: string;
+          defaultLocationId?: string;
+          isPublic?: boolean;
+          onProgress?: (pct: number) => void;
+        },
+      ): Promise<AiQueueJob> => {
+        const fd = new FormData();
+        fd.append('file', file, opts?.filename ?? 'photo.jpg');
+        if (opts?.defaultLocationId) {
+          fd.append('default_location_id', opts.defaultLocationId);
+        }
+        if (opts?.isPublic !== undefined) {
+          fd.append('is_public', opts.isPublic ? 'true' : 'false');
+        }
+        return new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', `${baseUrl}/api/ai/queue`);
+          for (const [k, v] of Object.entries(options.headers ?? {})) {
+            xhr.setRequestHeader(k, v);
+          }
+          xhr.upload.onprogress = (ev) => {
+            if (ev.lengthComputable && opts?.onProgress) {
+              opts.onProgress(Math.round((ev.loaded / ev.total) * 100));
+            }
+          };
+          xhr.onload = () => {
+            let parsed: unknown = null;
+            try {
+              parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+            } catch {
+              parsed = null;
+            }
+            if (xhr.status >= 200 && xhr.status < 300) {
+              resolve(parsed as AiQueueJob);
+              return;
+            }
+            const err = (parsed as ErrorResponse | null)?.error;
+            if (err) {
+              reject(new ApiError(xhr.status, err));
+            } else {
+              reject(
+                new ApiError(xhr.status, {
+                  code: 'upload_failed',
+                  message: `Queue upload failed with HTTP ${xhr.status}`,
+                  request_id: '',
+                }),
+              );
+            }
+          };
+          xhr.onerror = () =>
+            reject(
+              new ApiError(0, {
+                code: 'network_error',
+                message: 'Network error while queueing photo',
+                request_id: '',
+              }),
+            );
+          xhr.send(fd);
+        });
+      },
+      approve: (id: string, body: CreateCarRequest) =>
+        request<CarDetail>(`/api/ai/queue/${encodeURIComponent(id)}/approve`, {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }),
+      retry: (id: string) =>
+        request<AiQueueJob>(`/api/ai/queue/${encodeURIComponent(id)}/retry`, {
+          method: 'POST',
+        }),
+      remove: (id: string) =>
+        request<void>(`/api/ai/queue/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+        }),
     },
 
     wiki: {

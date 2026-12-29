@@ -1,0 +1,726 @@
+namespace castline_api
+
+// PostgreSQL-native AI import queue (FOR UPDATE SKIP LOCKED + LISTEN/NOTIFY + lease recovery).
+
+const AI_QUEUE_CHANNEL: str = "castline_ai_queue"
+
+const AI_QUEUE_SELECT: str = """
+SELECT j.id::text AS id,
+       j.status,
+       j.storage_key,
+       j.thumb_key,
+       j.original_filename,
+       j.mime_type,
+       j.byte_size,
+       j.width,
+       j.height,
+       j.default_location_id::text AS default_location_id,
+       l.name AS default_location_name,
+       j.is_public,
+       j.attempts,
+       j.max_attempts,
+       j.confidence,
+       j.model_used,
+       j.extracted_data::text AS extracted_data,
+       j.error_message,
+       j.created_car_id::text AS created_car_id,
+       c.vehicle_model AS created_car_model,
+       j.created_at::text AS created_at,
+       j.updated_at::text AS updated_at,
+       j.completed_at::text AS completed_at
+FROM ai_import_jobs j
+LEFT JOIN locations l ON l.id = j.default_location_id
+LEFT JOIN cars c ON c.id = j.created_car_id
+"""
+
+pub linear struct QueueWorkerArgs {
+    pub cfg: AppConfig,
+    pub stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+    pub wake_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+}
+
+pub fn release_queue_worker_args(move args: QueueWorkerArgs) {
+    let QueueWorkerArgs { cfg: _, stop_flag, wake_flag } = move args
+    std.sync.Shared.release_atomic(move stop_flag)
+    std.sync.Shared.release_atomic(move wake_flag)
+}
+
+pub fn signal_queue_wake(wake: view std.sync.Shared<std.sync.Atomic<bool>>) {
+    std.sync.Shared.with(wake, { a => a.store(true, .Release) })
+}
+
+fn load_ai_queue_job(id: str) -> Option<AiQueueJobDto> needs { sql.Db } fails { sql.Error } {
+    let sel = sql.frag(AI_QUEUE_SELECT)
+    let row_opt = sql"$sel WHERE j.id = CAST($id AS uuid)".query_opt<AiQueueJobRow>()?
+    match row_opt {
+        .Some(r) => .Some(ai_queue_row_to_dto(move r)),
+        .None => .None,
+    }
+}
+
+fn load_ai_queue_counts() -> AiQueueCountsDto needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT status, count(*)::bigint AS cnt FROM ai_import_jobs GROUP BY status".query_as<AiQueueStatusCountRow>()?
+    let queued = 0i64
+    let processing = 0i64
+    let needs_review = 0i64
+    let auto_created = 0i64
+    let completed = 0i64
+    let failed = 0i64
+    for i in 0..rows.len() {
+        let .Some(r) = rows.get_view(i) else { continue }
+        if r.status == "queued" {
+            queued = r.cnt
+        } else if r.status == "processing" {
+            processing = r.cnt
+        } else if r.status == "needs_review" {
+            needs_review = r.cnt
+        } else if r.status == "auto_created" {
+            auto_created = r.cnt
+        } else if r.status == "completed" {
+            completed = r.cnt
+        } else if r.status == "failed" {
+            failed = r.cnt
+        }
+    }
+    AiQueueCountsDto {
+        queued: queued,
+        processing: processing,
+        needs_review: needs_review,
+        auto_created: auto_created,
+        completed: completed,
+        failed: failed,
+        total: queued + processing + needs_review + auto_created + completed + failed,
+    }
+}
+
+fn is_valid_queue_status_filter(s: str) -> bool {
+    s == "queued" || s == "processing" || s == "needs_review" || s == "auto_created" || s == "completed" || s == "failed" || s == "active"
+}
+
+fn claim_next_ai_job(worker_id: str) -> Option<AiQueueJobRow> needs { sql.Db } fails { sql.Error } {
+    sql"""
+WITH next_job AS (
+    SELECT id
+    FROM ai_import_jobs
+    WHERE (status = 'queued' AND run_after <= now())
+       OR (status = 'processing' AND locked_at < now() - INTERVAL '5 minutes')
+    ORDER BY created_at ASC
+    FOR UPDATE SKIP LOCKED
+    LIMIT 1
+)
+UPDATE ai_import_jobs j
+SET status = 'processing',
+    locked_at = now(),
+    locked_by = $worker_id,
+    attempts = j.attempts + 1,
+    error_message = NULL
+FROM next_job
+WHERE j.id = next_job.id
+RETURNING j.id::text AS id,
+          j.status,
+          j.storage_key,
+          j.thumb_key,
+          j.original_filename,
+          j.mime_type,
+          j.byte_size,
+          j.width,
+          j.height,
+          j.default_location_id::text AS default_location_id,
+          NULL::text AS default_location_name,
+          j.is_public,
+          j.attempts,
+          j.max_attempts,
+          j.confidence,
+          j.model_used,
+          j.extracted_data::text AS extracted_data,
+          j.error_message,
+          j.created_car_id::text AS created_car_id,
+          NULL::text AS created_car_model,
+          j.created_at::text AS created_at,
+          j.updated_at::text AS updated_at,
+          j.completed_at::text AS completed_at
+""".returning_opt<AiQueueJobRow>()?
+}
+
+fn mark_job_failed(job_id: str, msg: str) needs { sql.Db, std.sys.Stdio } {
+    let _ = sql"""
+UPDATE ai_import_jobs
+SET status = 'failed',
+    error_message = $msg,
+    locked_at = NULL,
+    locked_by = NULL,
+    completed_at = now()
+WHERE id = CAST($job_id AS uuid)
+""".exec() catch {
+        err => {
+            std.sys.Stdio.eprintln("{\"event\":\"ai_queue_db_error\",\"job_id\":\"$job_id\",\"message\":\"${std.text.show(err)}\"}")
+            0i64
+        },
+    }
+}
+
+fn requeue_job_with_backoff(job_id: str, attempt: i32, msg: str) needs { sql.Db, std.sys.Stdio } {
+    let delay_s: i64 = (if attempt < 1i32 { 1i64 } else { attempt.to_i64() }) * 30i64
+    let _ = sql"""
+UPDATE ai_import_jobs
+SET status = 'queued',
+    run_after = now() + make_interval(secs => $delay_s),
+    locked_at = NULL,
+    locked_by = NULL,
+    error_message = $msg
+WHERE id = CAST($job_id AS uuid)
+""".exec() catch {
+        err => {
+            std.sys.Stdio.eprintln("{\"event\":\"ai_queue_db_error\",\"job_id\":\"$job_id\",\"message\":\"${std.text.show(err)}\"}")
+            0i64
+        },
+    }
+}
+
+fn process_ai_job(job: AiQueueJobRow, cfg: AppConfig) needs { sql.Db, std.sys.Fs, std.sys.Random, std.sys.Stdio, http.Client } {
+    let job_id = job.id.clone()
+    let img_bytes = read_car_media_file(cfg.data_dir, "originals", job.storage_key, cfg.max_upload_bytes) catch {
+        err => {
+            let msg = "Failed to read queued image from storage: ${std.text.show(err)}"
+            mark_job_failed(job_id, msg)
+            std.sys.Stdio.eprintln("{\"event\":\"ai_queue_job_failed\",\"job_id\":\"$job_id\",\"retry\":false}")
+            return
+        },
+    }
+
+    let identify_res = identify_car_from_bytes(img_bytes.view_of(), cfg) catch {
+        err => {
+            let msg = identify_error_message(err)
+            let can_retry = identify_error_retryable(err) && job.attempts < job.max_attempts
+            if can_retry {
+                requeue_job_with_backoff(job_id, job.attempts, msg)
+                std.sys.Stdio.eprintln("{\"event\":\"ai_queue_job_retry\",\"job_id\":\"$job_id\",\"attempt\":${job.attempts}}")
+            } else {
+                mark_job_failed(job_id, msg)
+                std.sys.Stdio.eprintln("{\"event\":\"ai_queue_job_failed\",\"job_id\":\"$job_id\",\"retry\":false}")
+            }
+            return
+        },
+    }
+
+    let extracted_json = std.json.encode(identify_res)
+    let conf_opt = identify_res.confidence
+    let model_used = identify_res.model_used.clone()
+    let maybe_car_data = build_auto_create_car_data(identify_res, job.default_location_id, job.is_public)
+
+    if maybe_car_data is .Some(car_data) {
+        let sc_raw = generate_short_code("CAR")
+        let sc_opt: Option<str> = if sc_raw.is_empty() { .None } else { .Some(sc_raw) }
+        let sk = job.storage_key.clone()
+        let tk = job.thumb_key.clone()
+        let mime = job.mime_type.clone()
+        let bsize = job.byte_size
+        let w = job.width.to_i64()
+        let h = job.height.to_i64()
+        let created_id = sql.tx_write<str>() { mut tx =>
+            provide { sql.InTx(tx.id()) } {
+                let new_car_id = insert_car(car_data, sc_opt)?
+                let _ = sql"""
+INSERT INTO car_images (car_id, storage_key, thumb_key, mime_type, byte_size, width, height, sort_order, is_primary)
+VALUES (CAST($new_car_id AS uuid), $sk, $tk, $mime, $bsize, $w, $h, 0, TRUE)
+""".exec()?
+                let _ = sql"""
+UPDATE ai_import_jobs
+SET status = 'auto_created',
+    confidence = $conf_opt,
+    model_used = $model_used,
+    extracted_data = CAST($extracted_json AS jsonb),
+    created_car_id = CAST($new_car_id AS uuid),
+    locked_at = NULL,
+    locked_by = NULL,
+    error_message = NULL,
+    completed_at = now()
+WHERE id = CAST($job_id AS uuid)
+""".exec()?
+                new_car_id
+            }
+        } catch {
+            err => {
+                let msg = "Failed to auto-create car from AI result: ${std.text.show(err)}"
+                mark_job_failed(job_id, msg)
+                std.sys.Stdio.eprintln("{\"event\":\"ai_queue_job_failed\",\"job_id\":\"$job_id\",\"stage\":\"auto_create\"}")
+                return
+            },
+        }
+        std.sys.Stdio.eprintln("{\"event\":\"ai_queue_job_processed\",\"job_id\":\"$job_id\",\"outcome\":\"auto_created\",\"car_id\":\"$created_id\"}")
+    } else {
+        let hint = auto_create_review_hint(identify_res)
+        let _ = sql"""
+UPDATE ai_import_jobs
+SET status = 'needs_review',
+    confidence = $conf_opt,
+    model_used = $model_used,
+    extracted_data = CAST($extracted_json AS jsonb),
+    locked_at = NULL,
+    locked_by = NULL,
+    error_message = $hint,
+    completed_at = now()
+WHERE id = CAST($job_id AS uuid)
+""".exec() catch {
+            err => {
+                let msg = "Failed to save AI review result: ${std.text.show(err)}"
+                mark_job_failed(job_id, msg)
+                return
+            },
+        }
+        std.sys.Stdio.eprintln("{\"event\":\"ai_queue_job_processed\",\"job_id\":\"$job_id\",\"outcome\":\"needs_review\"}")
+    }
+}
+
+fn open_listen_conn(db_url: str) -> Option<pg.Conn> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    let pg_cfg = pg.Config.from_url(db_url) catch {
+        err => {
+            std.sys.Stdio.eprintln("{\"event\":\"ai_queue_listen_warn\",\"message\":\"invalid db url for LISTEN: ${std.text.show(err)}\"}")
+            return .None
+        },
+    }
+    let conn = pg.connect(pg_cfg) catch {
+        err => {
+            std.sys.Stdio.eprintln("{\"event\":\"ai_queue_listen_warn\",\"message\":\"LISTEN connect failed: ${std.text.show(err)}\"}")
+            return .None
+        },
+    }
+    conn.listen(AI_QUEUE_CHANNEL) catch {
+        err => {
+            std.sys.Stdio.eprintln("{\"event\":\"ai_queue_listen_warn\",\"message\":\"LISTEN subscribe failed: ${std.text.show(err)}\"}")
+            conn.close()
+            return .None
+        },
+    }
+    .Some(move conn)
+}
+
+fn flag_is_set(flag: view std.sync.Shared<std.sync.Atomic<bool>>) -> bool {
+    std.sync.Shared.with(flag, { a => a.load(.Acquire) })
+}
+
+fn flag_take(flag: view std.sync.Shared<std.sync.Atomic<bool>>) -> bool {
+    std.sync.Shared.with(flag, { a => a.swap(false, .AcqRel) })
+}
+
+pub fn run_ai_queue_worker(move args: QueueWorkerArgs) -> () needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Stdio, std.sys.Random, std.sys.TlsRoots } {
+    let QueueWorkerArgs { cfg, stop_flag, wake_flag } = move args
+    defer std.sync.Shared.release_atomic(move stop_flag)
+    defer std.sync.Shared.release_atomic(move wake_flag)
+
+    let worker_pool = sql.pg.Pool.open_url(cfg.database_url) catch {
+        err => {
+            std.sys.Stdio.eprintln("{\"event\":\"ai_queue_worker_fatal\",\"message\":\"failed to open pool: ${std.text.show(err)}\"}")
+            return
+        },
+    }
+    defer worker_pool.close()
+
+    let fetch_cfg = http.ClientFetchConfig {
+        allow_http: cfg.ai_allow_private_urls || cfg.ai_base_url.starts_with("http://"),
+        allow_private_ips: cfg.ai_allow_private_urls || cfg.ai_base_url.starts_with("http://"),
+    }
+
+    let listen_opt: Option<pg.Conn> = open_listen_conn(cfg.database_url)
+    std.sys.Stdio.eprintln("{\"event\":\"ai_queue_worker_started\",\"channel\":\"$AI_QUEUE_CHANNEL\",\"listen_active\":${listen_opt.is_some()}}")
+
+    provide { sql.pg.Pooled(worker_pool), http.DnsLookup, http.ClientFetch(fetch_cfg) } {
+        while !flag_is_set(stop_flag) {
+            let drained = 0u64
+            while !flag_is_set(stop_flag) {
+                let claimed_opt = claim_next_ai_job("castline-api-worker") catch {
+                    err => {
+                        std.sys.Stdio.eprintln("{\"event\":\"ai_queue_claim_error\",\"message\":\"${std.text.show(err)}\"}")
+                        .None
+                    },
+                }
+                let .Some(job) = claimed_opt else { break }
+                drained += 1u64
+                process_ai_job(job, cfg)
+            }
+
+            if flag_is_set(stop_flag) {
+                break
+            }
+
+            // Wait up to 2s in 250ms steps; wake early on local wake_flag or Postgres NOTIFY.
+            let ticks = 0u32
+            while ticks < 8u32 {
+                std.sys.Clock.sleep(std.time.millis(250i64))
+                if flag_is_set(stop_flag) || flag_take(wake_flag) {
+                    break
+                }
+                let notified = false
+                listen_opt = match move listen_opt {
+                    .Some(conn) => {
+                        let c = move conn
+                        let poll_res: Result<Option<pg.Notification>, pg.Error> = try {
+                            .Ok(c.poll_notification()?)
+                        } catch {
+                            err => .Err(err),
+                        }
+                        match poll_res {
+                            .Ok(maybe_note) => {
+                                if maybe_note is .Some(_) {
+                                    notified = true
+                                    let _ = c.drain_notifications()
+                                }
+                                .Some(move c)
+                            },
+                            .Err(err) => {
+                                std.sys.Stdio.eprintln("{\"event\":\"ai_queue_listen_warn\",\"message\":\"LISTEN poll error: ${std.text.show(err)}\"}")
+                                c.close()
+                                .None
+                            },
+                        }
+                    },
+                    .None => .None,
+                }
+                if notified {
+                    break
+                }
+                ticks += 1u32
+            }
+        }
+    }
+
+    match move listen_opt {
+        .Some(conn) => conn.close(),
+        .None => (),
+    }
+    std.sys.Stdio.eprintln("{\"event\":\"ai_queue_worker_stopped\"}")
+}
+
+pub fn handle_enqueue_ai_job(
+    req: http.Request,
+    cfg: AppConfig,
+    wake_flag: view std.sync.Shared<std.sync.Atomic<bool>>,
+    req_id: str,
+) -> http.Response needs { sql.Db, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let ct = req.header("Content-Type") ?? ""
+    let parts = parse_multipart(req.body_bytes(), ct, 8) catch {
+        err => return json_error(400, "invalid_multipart", std.text.show(err), req_id),
+    }
+
+    let file_idx: Option<u64> = .None
+    let default_location_id: Option<str> = .None
+    let is_public = true
+    for i in 0..parts.len() {
+        let .Some(p) = parts.get_view(i) else { continue }
+        if p.name == "file" {
+            file_idx = .Some(i)
+        } else if p.name == "default_location_id" {
+            let val = std.text.from_utf8_slice(p.data.view_of()) catch {
+                std.Malformed { .. } => return json_error(400, "invalid_multipart", "default_location_id must be valid UTF-8", req_id),
+            }
+            let trimmed = val.trim()
+            if !trimmed.is_empty() {
+                if !is_valid_uuid(trimmed) {
+                    return json_error(422, "validation_error", "default_location_id must be a valid UUID", req_id)
+                }
+                default_location_id = .Some(trimmed.clone())
+            }
+        } else if p.name == "is_public" {
+            let val = std.text.from_utf8_slice(p.data.view_of()) catch {
+                std.Malformed { .. } => return json_error(400, "invalid_multipart", "is_public must be valid UTF-8", req_id),
+            }
+            let t = val.trim()
+            is_public = !(t.eq_ignore_ascii_case("false") || t == "0")
+        }
+    }
+
+    let .Some(idx) = file_idx else {
+        return json_error(400, "missing_file", "multipart form must include a 'file' field", req_id)
+    }
+    let .Some(file_part) = parts.get_view(idx) else {
+        return json_error(400, "missing_file", "multipart file part unavailable", req_id)
+    }
+
+    let img_bytes = file_part.data.view_of()
+    let info = validate_and_inspect(img_bytes, cfg.max_upload_bytes) catch {
+        err => return json_error(422, "invalid_image", std.text.show(err), req_id),
+    }
+    let thumb = generate_thumbnail_jpeg(img_bytes, THUMB_MAX_EDGE) catch {
+        err => return json_error(422, "thumbnail_failed", std.text.show(err), req_id),
+    }
+
+    let rand_bytes = std.sys.Random.bytes(16) catch {
+        std.os.Errno { .. } => return json_error(500, "random_error", "failed to generate storage key", req_id),
+    }
+    let stem = std.enc.hex_str(rand_bytes.view_of())
+    let storage_key = "$stem.${info.ext}"
+    let thumb_key = "${stem}_thumb.jpg"
+
+    save_car_media_pair(cfg.data_dir, storage_key, thumb_key, img_bytes, thumb.view_of()) catch {
+        err => return json_error(500, "storage_error", std.text.show(err), req_id),
+    }
+
+    let byte_size = img_bytes.len().to_i64()
+    let width = info.width.to_i32()
+    let height = info.height.to_i32()
+    let mime = info.mime_type.clone()
+    let orig_name: Option<str> = match file_part.filename {
+        .Some(fn_raw) => {
+            let t = fn_raw.trim()
+            if t.is_empty() { .None } else { .Some(t.clone()) }
+        },
+        .None => .None,
+    }
+
+    let inserted = sql"""
+INSERT INTO ai_import_jobs (
+    status, storage_key, thumb_key, original_filename, mime_type, byte_size,
+    width, height, default_location_id, is_public
+)
+VALUES (
+    'queued', $storage_key, $thumb_key, $orig_name, $mime, $byte_size,
+    $width, $height, CAST($default_location_id AS uuid), $is_public
+)
+RETURNING id::text AS id
+""".returning_one<IdRow>() catch {
+        err => {
+            remove_car_media_file(cfg.data_dir, "originals", storage_key)
+            remove_car_media_file(cfg.data_dir, "thumbnails", thumb_key)
+            return map_sql_error(err, req_id)
+        },
+    }
+
+    signal_queue_wake(wake_flag)
+
+    let job_opt = load_ai_queue_job(inserted.id) catch { err => return map_sql_error(err, req_id) }
+    match job_opt {
+        .Some(dto) => http.Response.json(201, dto),
+        .None => json_error(500, "internal_error", "queued job could not be loaded", req_id),
+    }
+}
+
+pub fn handle_list_ai_jobs(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let qs = decode_query_string(req, req_id) catch { resp => return resp }
+    let status_opt = query_param(qs, "status")
+    if status_opt is .Some(st) {
+        if !is_valid_queue_status_filter(st) {
+            return json_error(400, "invalid_query", "invalid status filter", req_id)
+        }
+    }
+    let lim_opt = query_i64(qs, "limit") catch {
+        err => return json_error(400, "invalid_query", err.message, req_id),
+    }
+    let limit: i64 = match lim_opt {
+        .Some(n) => if n < 1i64 { 1i64 } else if n > 200i64 { 200i64 } else { n },
+        .None => 100i64,
+    }
+
+    let sel = sql.frag(AI_QUEUE_SELECT)
+    let rows = match status_opt {
+        .Some(st) => {
+            if st == "active" {
+                sql"$sel WHERE j.status IN ('queued', 'processing') ORDER BY j.created_at DESC LIMIT $limit".query_as<AiQueueJobRow>() catch {
+                    err => return map_sql_error(err, req_id),
+                }
+            } else {
+                sql"$sel WHERE j.status = $st ORDER BY j.created_at DESC LIMIT $limit".query_as<AiQueueJobRow>() catch {
+                    err => return map_sql_error(err, req_id),
+                }
+            }
+        },
+        .None => sql"$sel ORDER BY j.created_at DESC LIMIT $limit".query_as<AiQueueJobRow>() catch {
+            err => return map_sql_error(err, req_id),
+        },
+    }
+
+    let items: Vec<AiQueueJobDto> = []
+    for r in rows {
+        items.push(ai_queue_row_to_dto(r.clone()))
+    }
+
+    let counts = load_ai_queue_counts() catch { err => return map_sql_error(err, req_id) }
+    http.Response.json(200, AiQueueListResponseDto { items: items, counts: counts })
+}
+
+pub fn handle_get_ai_job(req: http.Request, req_id: str) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "job id must be a valid UUID", req_id)
+    }
+    let found = load_ai_queue_job(id) catch { err => return map_sql_error(err, req_id) }
+    match found {
+        .Some(dto) => http.Response.json(200, dto),
+        .None => json_error(404, "not_found", "import job not found", req_id),
+    }
+}
+
+pub fn handle_approve_ai_job(req: http.Request, req_id: str) -> http.Response needs { sql.Db, std.sys.Random } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "job id must be a valid UUID", req_id)
+    }
+    let body = decode_json_body<CreateCarReq>(req, req_id) catch { res => return res }
+    let data = validate_create_car(body) catch {
+        err => return json_error(422, "validation_error", err.message, req_id),
+    }
+    validate_custom_attributes_json(data.custom_attributes) catch {
+        ValidationError { message } => return json_error(422, "validation_error", message, req_id),
+        sql_err => return map_sql_error(sql_err, req_id),
+    }
+
+    let sc_raw = generate_short_code("CAR")
+    let sc_opt: Option<str> = if sc_raw.is_empty() { .None } else { .Some(sc_raw) }
+
+    let tx_res: Result<CarDetailDto, str> = sql.tx_write<Result<CarDetailDto, str>>() { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let lock_opt = sql"""
+SELECT id::text AS id,
+       status,
+       storage_key,
+       thumb_key,
+       mime_type,
+       byte_size,
+       width,
+       height,
+       created_car_id::text AS created_car_id
+FROM ai_import_jobs
+WHERE id = CAST($id AS uuid)
+FOR UPDATE
+""".query_opt<AiQueueApproveLockRow>()?
+            let .Some(job) = lock_opt else { return .Err("not_found") }
+            if job.created_car_id.is_some() || job.status == "completed" || job.status == "auto_created" {
+                return .Err("already_completed")
+            }
+
+            let new_car_id = insert_car(data, sc_opt)?
+            let sk = job.storage_key
+            let tk = job.thumb_key
+            let mime = job.mime_type
+            let bsize = job.byte_size
+            let w = job.width.to_i64()
+            let h = job.height.to_i64()
+            let _ = sql"""
+INSERT INTO car_images (car_id, storage_key, thumb_key, mime_type, byte_size, width, height, sort_order, is_primary)
+VALUES (CAST($new_car_id AS uuid), $sk, $tk, $mime, $bsize, $w, $h, 0, TRUE)
+""".exec()?
+            let _ = sql"""
+UPDATE ai_import_jobs
+SET status = 'completed',
+    created_car_id = CAST($new_car_id AS uuid),
+    locked_at = NULL,
+    locked_by = NULL,
+    error_message = NULL,
+    completed_at = now()
+WHERE id = CAST($id AS uuid)
+""".exec()?
+            match load_car_detail(new_car_id)? {
+                .Some(detail) => .Ok(detail),
+                .None => .Err("load_failed"),
+            }
+        }
+    } catch { err => return map_sql_error(err, req_id) }
+
+    match tx_res {
+        .Ok(car) => http.Response.json(201, car),
+        .Err(code) => {
+            if code == "not_found" {
+                json_error(404, "not_found", "import job not found", req_id)
+            } else if code == "already_completed" {
+                json_error(409, "conflict", "this import job has already created a car", req_id)
+            } else {
+                json_error(500, "internal_error", "created car could not be loaded", req_id)
+            }
+        },
+    }
+}
+
+pub fn handle_retry_ai_job(
+    req: http.Request,
+    wake_flag: view std.sync.Shared<std.sync.Atomic<bool>>,
+    req_id: str,
+) -> http.Response needs { sql.Db } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "job id must be a valid UUID", req_id)
+    }
+    let existing = load_ai_queue_job(id) catch { err => return map_sql_error(err, req_id) }
+    let .Some(job) = existing else {
+        return json_error(404, "not_found", "import job not found", req_id)
+    }
+    if job.status != "failed" && job.status != "needs_review" {
+        return json_error(409, "conflict", "only failed or needs_review jobs can be retried", req_id)
+    }
+    let affected = sql"""
+UPDATE ai_import_jobs
+SET status = 'queued',
+    attempts = 0,
+    run_after = now(),
+    locked_at = NULL,
+    locked_by = NULL,
+    error_message = NULL,
+    completed_at = NULL
+WHERE id = CAST($id AS uuid)
+  AND status IN ('failed', 'needs_review')
+""".exec() catch { err => return map_sql_error(err, req_id) }
+    if affected == 0 {
+        return json_error(409, "conflict", "import job state changed; reload and try again", req_id)
+    }
+    signal_queue_wake(wake_flag)
+    let updated = load_ai_queue_job(id) catch { err => return map_sql_error(err, req_id) }
+    match updated {
+        .Some(dto) => http.Response.json(200, dto),
+        .None => json_error(404, "not_found", "import job not found", req_id),
+    }
+}
+
+pub fn handle_delete_ai_job(req: http.Request, cfg: AppConfig, req_id: str) -> http.Response needs { sql.Db, std.sys.Fs, std.sys.Stdio } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "job id must be a valid UUID", req_id)
+    }
+    let del_opt = sql.tx_write<Option<(AiQueueDeleteRow, bool)>>() { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let deleted = sql"""
+DELETE FROM ai_import_jobs
+WHERE id = CAST($id AS uuid)
+RETURNING storage_key, thumb_key, created_car_id::text AS created_car_id
+""".returning_opt<AiQueueDeleteRow>()?
+            let .Some(row) = deleted else { return .None }
+            let sk = row.storage_key.clone()
+            let ref_count = sql"SELECT count(*)::bigint AS cnt FROM car_images WHERE storage_key = $sk".query_one<CountRow>()?
+            let should_unlink = row.created_car_id.is_none() && ref_count.cnt == 0i64
+            .Some((row, should_unlink))
+        }
+    } catch { err => return map_sql_error(err, req_id) }
+
+    let .Some((row, should_unlink)) = del_opt else {
+        return json_error(404, "not_found", "import job not found", req_id)
+    }
+    if should_unlink {
+        remove_car_media_file(cfg.data_dir, "originals", row.storage_key)
+        remove_car_media_file(cfg.data_dir, "thumbnails", row.thumb_key)
+    }
+    http.Response.no_content()
+}
+
+pub fn handle_serve_ai_job_media(req: http.Request, cfg: AppConfig, req_id: str, thumb: bool) -> http.Response needs { sql.Db, std.sys.Fs } {
+    let id = req.param(0) ?? ""
+    if !is_valid_uuid(id) {
+        return json_error(400, "invalid_id", "job id must be a valid UUID", req_id)
+    }
+    let found = sql"""
+SELECT storage_key, thumb_key, mime_type
+FROM ai_import_jobs
+WHERE id = CAST($id AS uuid)
+""".query_opt<AiQueueMediaRow>() catch { err => return map_sql_error(err, req_id) }
+
+    let .Some(row) = found else {
+        return json_error(404, "not_found", "import job not found", req_id)
+    }
+    let (subdir, key, ctype) = if thumb {
+        ("thumbnails", row.thumb_key, "image/jpeg")
+    } else {
+        ("originals", row.storage_key, row.mime_type)
+    }
+    let data = read_car_media_file(cfg.data_dir, subdir, key, cfg.max_upload_bytes) catch {
+        err => return json_error(500, "storage_error", std.text.show(err), req_id),
+    }
+    http.Response.bytes(200, move data)
+        .with_content_type(ctype)
+        .with_header("Cache-Control", "private, max-age=3600")
+}

@@ -1,11 +1,13 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useNavigate } from '@tanstack/react-router';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowSquareOut, Plus, Sparkle, X } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import type { CarIdentifyResponse } from '@castline/api-client';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { api } from '@/lib/api';
+import { queryKeys } from '@/lib/query-keys';
 import { aiStatusQueryOptions } from '@/lib/query-options';
 import { normalizeImageForUpload } from '@/lib/image-normalize';
 import { getWikiLabelForUrl } from '@/lib/wiki';
@@ -21,7 +23,10 @@ export interface UnmatchedAiItem {
 export interface AiIdentifyBarProps {
   files: File[];
   disabled?: boolean;
-  onApply: (result: CarIdentifyResponse) => void;
+  defaultLocationId?: string;
+  isPublic?: boolean;
+  onQueued?: () => void;
+  onApply?: (result: CarIdentifyResponse) => void;
   unmatchedItems?: UnmatchedAiItem[];
   lastResult?: CarIdentifyResponse | null;
   onDismissResult?: () => void;
@@ -40,13 +45,17 @@ function confidenceBadgeClass(confidence?: string | null): string {
 export function AiIdentifyBar({
   files,
   disabled,
-  onApply,
+  defaultLocationId,
+  isPublic = true,
+  onQueued,
   unmatchedItems = [],
   lastResult,
   onDismissResult,
 }: AiIdentifyBarProps) {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
   const aiStatus = useQuery(aiStatusQueryOptions());
-  const [identifying, setIdentifying] = useState(false);
+  const [queueing, setQueueing] = useState(false);
   const [creatingKey, setCreatingKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -54,22 +63,42 @@ export function AiIdentifyBar({
 
   const isEnabled = aiStatus.data?.enabled === true;
 
-  const handleIdentify = async () => {
-    const firstFile = files[0];
-    if (!firstFile) return;
-    setIdentifying(true);
+  const handleQueue = async () => {
+    if (files.length === 0) return;
+    setQueueing(true);
     setError(null);
+    let queuedCount = 0;
     try {
-      const normalized = await normalizeImageForUpload(firstFile, { maxEdge: 1280, quality: 0.82 });
-      const result = await api.cars.identify(normalized, firstFile.name);
-      onApply(result);
-      toast.success('AI suggestions filled — review before saving');
+      for (const file of files) {
+        const normalized = await normalizeImageForUpload(file, { maxEdge: 1280, quality: 0.82 });
+        await api.aiQueue.enqueue(normalized, {
+          filename: file.name,
+          defaultLocationId,
+          isPublic,
+        });
+        queuedCount += 1;
+      }
+      await qc.invalidateQueries({ queryKey: queryKeys.aiQueue.all });
+      toast.success(
+        queuedCount === 1
+          ? 'Queued photo for AI — high confidence auto-creates'
+          : `Queued ${queuedCount} photos for AI — high confidence auto-creates`,
+        {
+          action: {
+            label: 'View jobs',
+            onClick: () => {
+              void navigate({ to: '/queue' });
+            },
+          },
+        },
+      );
+      onQueued?.();
     } catch (err) {
-      const msg = (err as Error).message || 'AI identification failed.';
+      const msg = (err as Error).message || 'Failed to queue photo for AI.';
       setError(msg);
       toast.error(msg);
     } finally {
-      setIdentifying(false);
+      setQueueing(false);
     }
   };
 
@@ -94,10 +123,12 @@ export function AiIdentifyBar({
             className={cn('shrink-0', isEnabled ? 'text-foreground' : 'text-muted-foreground/70')}
           />
           <span className="truncate">
-            {identifying
-              ? 'Identifying model & reading packaging…'
+            {queueing
+              ? files.length === 1
+                ? 'Queueing photo for AI…'
+                : `Queueing ${files.length} photos for AI…`
               : isEnabled
-                ? `Extract car details from ${files[0]?.name ?? 'photo'}${aiStatus.data?.model ? ` (${aiStatus.data.model})` : ''}`
+                ? `Queue ${files.length === 1 ? (files[0]?.name ?? 'photo') : `${files.length} photos`} for AI${aiStatus.data?.model ? ` (${aiStatus.data.model})` : ''}`
                 : 'AI identification not configured — configure a provider in Settings'}
           </span>
         </div>
@@ -106,16 +137,16 @@ export function AiIdentifyBar({
           type="button"
           size="sm"
           variant={isEnabled ? 'default' : 'outline'}
-          disabled={disabled || identifying || !isEnabled}
-          onClick={() => void handleIdentify()}
+          disabled={disabled || queueing || !isEnabled}
+          onClick={() => void handleQueue()}
           title={
             isEnabled
-              ? 'Analyze the first uploaded photo with AI and prefill the form'
+              ? 'Queue photo(s) for background AI identification. High confidence creates the car automatically; otherwise review in AI Jobs.'
               : 'Configure an AI provider in Settings to enable photo identification'
           }
         >
-          <Sparkle size={14} weight={identifying ? 'regular' : 'fill'} />
-          {identifying ? 'Identifying…' : 'Identify with AI'}
+          <Sparkle size={14} weight={queueing ? 'regular' : 'fill'} />
+          {queueing ? 'Queueing…' : 'Identify with AI'}
         </Button>
       </div>
 

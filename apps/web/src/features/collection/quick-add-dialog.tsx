@@ -287,6 +287,12 @@ export function QuickAddDialog({ open, onOpenChange, defaultLocationId }: QuickA
           <AiIdentifyBar
             files={files}
             disabled={submitting}
+            defaultLocationId={defaultLocationId}
+            isPublic={isPublic}
+            onQueued={() => {
+              resetForm(false);
+              onOpenChange(false);
+            }}
             onApply={applyAiResult}
             lastResult={aiResult}
             unmatchedItems={unmatchedAiItems}

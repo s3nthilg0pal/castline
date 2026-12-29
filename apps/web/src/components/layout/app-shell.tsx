@@ -11,18 +11,20 @@ import {
   Moon,
   Plus,
   SidebarSimple,
+  Sparkle,
   SquaresFour,
   Stack,
   Sun,
 } from '@phosphor-icons/react';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
-import { meQueryOptions } from '@/lib/query-options';
+import { aiQueueListQueryOptions, meQueryOptions } from '@/lib/query-options';
 import { useTheme } from '@/hooks/use-theme';
 import { cn } from '@/lib/utils';
 
 const NAV_ITEMS = [
   { to: '/', label: 'My Garage', icon: CarProfile },
+  { to: '/queue', label: 'AI Jobs', icon: Sparkle },
   { to: '/favourites', label: 'Favourites', icon: Heart },
   { to: '/smart-collections', label: 'Smart Collections', icon: Stack },
   { to: '/storage', label: 'Storage', icon: Archive },
@@ -42,6 +44,9 @@ export function AppShell({ children, onOpenQuickAdd, onOpenCommandPalette }: App
   const [mobileOpen, setMobileOpen] = useState(false);
   const { theme, setTheme } = useTheme();
   const me = useQuery(meQueryOptions());
+  const aiQueue = useQuery(aiQueueListQueryOptions());
+  const aiReviewCount = aiQueue.data?.counts.needs_review ?? 0;
+  const aiActiveCount = (aiQueue.data?.counts.queued ?? 0) + (aiQueue.data?.counts.processing ?? 0);
 
   const toggleTheme = () => {
     setTheme(theme === 'dark' ? 'light' : 'dark');
@@ -78,6 +83,23 @@ export function AppShell({ children, onOpenQuickAdd, onOpenCommandPalette }: App
               className={cn('shrink-0', active && 'text-brand-track')}
             />
             {!compact && <span className="truncate">{item.label}</span>}
+            {!compact && item.to === '/queue' && (aiReviewCount > 0 || aiActiveCount > 0) && (
+              <span
+                className={cn(
+                  'ml-auto rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums leading-none',
+                  aiReviewCount > 0
+                    ? 'bg-amber-500/20 text-amber-800 dark:text-amber-300'
+                    : 'bg-sky-500/20 text-sky-700 dark:text-sky-300',
+                )}
+                title={
+                  aiReviewCount > 0
+                    ? `${aiReviewCount} awaiting review`
+                    : `${aiActiveCount} processing`
+                }
+              >
+                {aiReviewCount > 0 ? aiReviewCount : aiActiveCount}
+              </span>
+            )}
           </Link>
         );
       })}

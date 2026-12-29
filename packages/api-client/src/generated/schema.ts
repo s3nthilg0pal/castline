@@ -880,6 +880,102 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ai/queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listAiQueueJobs"];
+        put?: never;
+        post: operations["enqueueAiJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ai/queue/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getAiQueueJob"];
+        put?: never;
+        post?: never;
+        delete: operations["deleteAiQueueJob"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ai/queue/{id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["approveAiQueueJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ai/queue/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["retryAiQueueJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ai/queue/{id}/media/thumb": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getAiQueueJobThumb"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ai/queue/{id}/media/original": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getAiQueueJobOriginal"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cars/identify": {
         parameters: {
             query?: never;
@@ -1385,6 +1481,49 @@ export interface components {
             current_model?: string | null;
             models: string[];
             error?: string | null;
+        };
+        /** @enum {string} */
+        AiQueueJobStatus: "queued" | "processing" | "auto_created" | "needs_review" | "completed" | "failed";
+        AiQueueCounts: {
+            queued: number;
+            processing: number;
+            needs_review: number;
+            auto_created: number;
+            completed: number;
+            failed: number;
+            total: number;
+        };
+        AiQueueJob: {
+            /** Format: uuid */
+            id: string;
+            status: components["schemas"]["AiQueueJobStatus"];
+            original_filename?: string | null;
+            mime_type: string;
+            byte_size: number;
+            width: number;
+            height: number;
+            thumb_url: string;
+            original_url: string;
+            /** Format: uuid */
+            default_location_id?: string | null;
+            default_location_name?: string | null;
+            is_public: boolean;
+            attempts: number;
+            max_attempts: number;
+            confidence?: string | null;
+            model_used?: string | null;
+            extracted?: components["schemas"]["CarIdentifyResponse"] | null;
+            error_message?: string | null;
+            /** Format: uuid */
+            created_car_id?: string | null;
+            created_car_model?: string | null;
+            created_at: string;
+            updated_at: string;
+            completed_at?: string | null;
+        };
+        AiQueueListResponse: {
+            items: components["schemas"]["AiQueueJob"][];
+            counts: components["schemas"]["AiQueueCounts"];
         };
         CarIdentifyResponse: {
             vehicle_manufacturer?: string | null;
@@ -3546,6 +3685,210 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AiModelsResponse"];
                 };
+            };
+        };
+    };
+    listAiQueueJobs: {
+        parameters: {
+            query?: {
+                status?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description AI import queue jobs and status counts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiQueueListResponse"];
+                };
+            };
+        };
+    };
+    enqueueAiJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                    /** Format: uuid */
+                    default_location_id?: string;
+                    is_public?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Enqueued AI import job */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiQueueJob"];
+                };
+            };
+        };
+    };
+    getAiQueueJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description AI import job detail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiQueueJob"];
+                };
+            };
+            /** @description Job not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    deleteAiQueueJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Job removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    approveAiQueueJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCarRequest"];
+            };
+        };
+        responses: {
+            /** @description Created car from queued import job */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CarDetail"];
+                };
+            };
+            /** @description Job already created a car */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    retryAiQueueJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Re-queued AI import job */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiQueueJob"];
+                };
+            };
+            /** @description Job cannot be retried in current state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getAiQueueJobThumb: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Thumbnail JPEG image for queued job */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getAiQueueJobOriginal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Original image for queued job */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

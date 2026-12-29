@@ -125,10 +125,24 @@ pub fn endpoints(max_upload_bytes: u64) -> Vec<http.Endpoint> {
         http.Endpoint { method: .Options, path: "/api/public/locations/{id}", summary: "CORS preflight", status: 204 },
         http.Endpoint { method: .Options, path: "/api/public/lookup/{code}", summary: "CORS preflight", status: 204 },
         http.Endpoint { method: .Get, path: "/api/ai/models", summary: "List available models from configured AI provider", status: 200 },
+
+        // PostgreSQL-backed AI import queue (indices 98..105; keep 81..96 unchanged)
+        http.Endpoint { method: .Post, path: "/api/ai/queue", summary: "Enqueue photo for background AI identification", status: 201, max_body: .Some(max_upload_bytes + 1_048_576u64) },
+        http.Endpoint { method: .Get, path: "/api/ai/queue", summary: "List AI import queue jobs and counts", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/ai/queue/{id}", summary: "Get AI import queue job detail", status: 200 },
+        http.Endpoint { method: .Post, path: "/api/ai/queue/{id}/approve", summary: "Approve AI import job and create car", status: 201 },
+        http.Endpoint { method: .Post, path: "/api/ai/queue/{id}/retry", summary: "Retry failed or needs_review AI import job", status: 200 },
+        http.Endpoint { method: .Delete, path: "/api/ai/queue/{id}", summary: "Delete AI import job", status: 204 },
+        http.Endpoint { method: .Get, path: "/api/ai/queue/{id}/media/thumb", summary: "Serve thumbnail for queued AI import job", status: 200 },
+        http.Endpoint { method: .Get, path: "/api/ai/queue/{id}/media/original", summary: "Serve original image for queued AI import job", status: 200 },
     ]
 }
 
-pub layer CastlineApp(cfg: AppConfig, limiter: std.sync.Shared<std.sync.Mutex<RateLimiterState>>): http.App needs { sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client } {
+pub layer CastlineApp(
+    cfg: AppConfig,
+    limiter: std.sync.Shared<std.sync.Mutex<RateLimiterState>>,
+    wake_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+): http.App needs { sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let rts = endpoints(cfg.max_upload_bytes)
         for i in 0..rts.len() {
@@ -273,6 +287,14 @@ pub layer CastlineApp(cfg: AppConfig, limiter: std.sync.Shared<std.sync.Mutex<Ra
                 79u32 => handle_hotwheels_wiki_search(req, req_id),
                 80u32 => handle_matchbox_wiki_search(req, req_id),
                 97u32 => handle_ai_models(cfg, req_id),
+                98u32 => handle_enqueue_ai_job(req, cfg, wake_flag, req_id),
+                99u32 => handle_list_ai_jobs(req, req_id),
+                100u32 => handle_get_ai_job(req, req_id),
+                101u32 => handle_approve_ai_job(req, req_id),
+                102u32 => handle_retry_ai_job(req, wake_flag, req_id),
+                103u32 => handle_delete_ai_job(req, cfg, req_id),
+                104u32 => handle_serve_ai_job_media(req, cfg, req_id, true),
+                105u32 => handle_serve_ai_job_media(req, cfg, req_id, false),
                 _ => json_error(404, "not_found", "route not found", req_id),
             }
         }
@@ -283,7 +305,7 @@ pub layer CastlineApp(cfg: AppConfig, limiter: std.sync.Shared<std.sync.Mutex<Ra
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.sys.Threads.Live } {
         let cfg = load_config()
         ensure_media_dirs(cfg.data_dir) catch {
             err => {
@@ -311,21 +333,64 @@ pub fn main() -> u8 {
                     }
                     let limiter = new_rate_limiter()
                     defer release_rate_limiter(move limiter)
+                    let stop_flag = std.sync.Shared.new_atomic(false)
+                    let wake_flag = std.sync.Shared.new_atomic(false)
+                    defer std.sync.Shared.release_atomic(move stop_flag)
+                    defer std.sync.Shared.release_atomic(move wake_flag)
+                    let worker_handle: Option<std.sys.Thread<()>> = if cfg.ai_queue_worker_enabled {
+                        let w_args = QueueWorkerArgs {
+                            cfg: cfg.clone(),
+                            stop_flag: std.sync.Shared.share(stop_flag),
+                            wake_flag: std.sync.Shared.share(wake_flag),
+                        }
+                        match std.sys.Thread.spawn(move w_args, std.sys.Thread.Options { name: .Some("ai-queue-worker") }, run_ai_queue_worker) {
+                            .Ok(t) => .Some(move t),
+                            .Err(spawn_err) => {
+                                let std.sys.Thread.SpawnError { arg: rejected, error: err } = move spawn_err
+                                release_queue_worker_args(move rejected)
+                                std.sys.Stdio.eprintln("{\"event\":\"ai_queue_worker_spawn_error\",\"message\":\"${std.text.show(err)}\"}")
+                                .None
+                            },
+                        }
+                    } else {
+                        .None
+                    }
+                    let served_ok = false
                     provide { http.DnsLookup, http.ClientFetch(fetch_cfg) } {
-                        provide { CastlineApp(cfg, limiter) } {
-                            std.sys.Stdio.eprintln("{\"event\":\"startup\",\"service\":\"castline-api\",\"port\":${cfg.port},\"data_dir\":\"${cfg.data_dir}\",\"auth_required\":${cfg.require_auth},\"ai_enabled\":${!cfg.ai_base_url.is_empty()},\"public_portal\":${cfg.public_portal_enabled}}")
-                            http.serve_on_signals(listener, signals, opts, { _ => .Continue })?
-                            std.sys.Stdio.eprintln("{\"event\":\"shutdown\",\"service\":\"castline-api\",\"status\":\"clean\"}")
+                        provide { CastlineApp(cfg, limiter, wake_flag) } {
+                            std.sys.Stdio.eprintln("{\"event\":\"startup\",\"service\":\"castline-api\",\"port\":${cfg.port},\"data_dir\":\"${cfg.data_dir}\",\"auth_required\":${cfg.require_auth},\"ai_enabled\":${!cfg.ai_base_url.is_empty()},\"ai_queue_worker\":${cfg.ai_queue_worker_enabled},\"public_portal\":${cfg.public_portal_enabled}}")
+                            served_ok = try {
+                                http.serve_on_signals(listener, signals, opts, { _ => .Continue })?
+                                true
+                            } catch {
+                                std.sys.IoError { .. } => {
+                                    std.sys.Stdio.eprintln("{\"event\":\"serve_error\",\"message\":\"failed to bind or serve HTTP\"}")
+                                    false
+                                },
+                                _ => {
+                                    std.sys.Stdio.eprintln("{\"event\":\"serve_error\",\"message\":\"HTTP route conflict\"}")
+                                    false
+                                },
+                            }
                         }
                     }
-                    0u8
+                    std.sync.Shared.with(stop_flag, { a => a.store(true, .Release) })
+                    signal_queue_wake(wake_flag)
+                    match move worker_handle {
+                        .Some(t) => {
+                            let _ = std.sys.Thread.join(move t)
+                        },
+                        .None => (),
+                    }
+                    if served_ok {
+                        std.sys.Stdio.eprintln("{\"event\":\"shutdown\",\"service\":\"castline-api\",\"status\":\"clean\"}")
+                        0u8
+                    } else {
+                        1u8
+                    }
                 } catch {
                     std.sys.IoError { .. } => {
                         std.sys.Stdio.eprintln("{\"event\":\"fatal\",\"message\":\"failed to bind or serve HTTP\"}")
-                        1u8
-                    },
-                    _ => {
-                        std.sys.Stdio.eprintln("{\"event\":\"fatal\",\"message\":\"HTTP route conflict\"}")
                         1u8
                     },
                 }

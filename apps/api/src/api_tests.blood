@@ -150,6 +150,7 @@ test "loopback HTTP enforces auth proxy header and validates bad UUIDs" {
         ai_model: "gpt-4.1-mini",
         ai_timeout_ms: 45_000u64,
         ai_allow_private_urls: false,
+        ai_queue_worker_enabled: false,
         public_portal_enabled: false,
         public_cors_origin: "*",
         public_rate_limit_per_min: 120u32,
@@ -157,6 +158,8 @@ test "loopback HTTP enforces auth proxy header and validates bad UUIDs" {
     }
     let lim_c = new_rate_limiter()
     defer release_rate_limiter(move lim_c)
+    let wake_c = std.sync.Shared.new_atomic(false)
+    defer std.sync.Shared.release_atomic(move wake_c)
     provide {
         std.sys.Clock.Fixed,
         std.sys.Random.Fixed,
@@ -164,7 +167,7 @@ test "loopback HTTP enforces auth proxy header and validates bad UUIDs" {
         std.sys.Stdio.Capture,
         sql.Recorder(.Postgres),
         http.Client.Stub(http.ClientStubConfig.empty()),
-        CastlineApp(cfg, lim_c),
+        CastlineApp(cfg, lim_c, wake_c),
     } {
         let unauth = http.call(.Get, "/api/me")
         assert unauth.status == 401
@@ -308,6 +311,7 @@ test "AI vision helpers strip fences, build valid JSON, and handle status endpoi
         ai_model: "gpt-4.1-mini",
         ai_timeout_ms: 45_000u64,
         ai_allow_private_urls: false,
+        ai_queue_worker_enabled: false,
         public_portal_enabled: false,
         public_cors_origin: "*",
         public_rate_limit_per_min: 120u32,
@@ -315,6 +319,8 @@ test "AI vision helpers strip fences, build valid JSON, and handle status endpoi
     }
     let lim_d = new_rate_limiter()
     defer release_rate_limiter(move lim_d)
+    let wake_d = std.sync.Shared.new_atomic(false)
+    defer std.sync.Shared.release_atomic(move wake_d)
     provide {
         std.sys.Clock.Fixed,
         std.sys.Random.Fixed,
@@ -322,7 +328,7 @@ test "AI vision helpers strip fences, build valid JSON, and handle status endpoi
         std.sys.Stdio.Capture,
         sql.Recorder(.Postgres),
         http.Client.Stub(http.ClientStubConfig.empty()),
-        CastlineApp(disabled_cfg, lim_d),
+        CastlineApp(disabled_cfg, lim_d, wake_d),
     } {
         let st = http.call(.Get, "/api/ai/status", "Remote-User: senthil\r\nX-Proxy-Secret: tok\r\n")
         assert st.status == 200
@@ -350,6 +356,7 @@ test "AI vision helpers strip fences, build valid JSON, and handle status endpoi
         ai_model: "gpt-4.1-mini",
         ai_timeout_ms: 45_000u64,
         ai_allow_private_urls: false,
+        ai_queue_worker_enabled: false,
         public_portal_enabled: false,
         public_cors_origin: "*",
         public_rate_limit_per_min: 120u32,
@@ -357,6 +364,8 @@ test "AI vision helpers strip fences, build valid JSON, and handle status endpoi
     }
     let lim_e = new_rate_limiter()
     defer release_rate_limiter(move lim_e)
+    let wake_e = std.sync.Shared.new_atomic(false)
+    defer std.sync.Shared.release_atomic(move wake_e)
     provide {
         std.sys.Clock.Fixed,
         std.sys.Random.Fixed,
@@ -364,7 +373,7 @@ test "AI vision helpers strip fences, build valid JSON, and handle status endpoi
         std.sys.Stdio.Capture,
         sql.Recorder(.Postgres),
         http.Client.Stub(http.ClientStubConfig.empty()),
-        CastlineApp(enabled_cfg, lim_e),
+        CastlineApp(enabled_cfg, lim_e, wake_e),
     } {
         let st = http.call(.Get, "/api/ai/status", "Remote-User: senthil\r\nX-Proxy-Secret: tok\r\n")
         assert st.status == 200
@@ -405,6 +414,7 @@ test "Hot Wheels and Matchbox wiki helpers encode URLs, detect brands, and serve
         ai_model: "gemma3:4b",
         ai_timeout_ms: 45_000u64,
         ai_allow_private_urls: false,
+        ai_queue_worker_enabled: false,
         public_portal_enabled: false,
         public_cors_origin: "*",
         public_rate_limit_per_min: 120u32,
@@ -427,6 +437,8 @@ test "Hot Wheels and Matchbox wiki helpers encode URLs, detect brands, and serve
         ))
     let lim_w = new_rate_limiter()
     defer release_rate_limiter(move lim_w)
+    let wake_w = std.sync.Shared.new_atomic(false)
+    defer std.sync.Shared.release_atomic(move wake_w)
     provide {
         std.sys.Clock.Fixed,
         std.sys.Random.Fixed,
@@ -434,7 +446,7 @@ test "Hot Wheels and Matchbox wiki helpers encode URLs, detect brands, and serve
         std.sys.Stdio.Capture,
         sql.Recorder(.Postgres),
         http.Client.Stub(stub),
-        CastlineApp(cfg, lim_w),
+        CastlineApp(cfg, lim_w, wake_w),
     } {
         let st = http.call(.Get, "/api/wiki/hotwheels?q=Porsche+911", "Remote-User: senthil\r\nX-Proxy-Secret: tok\r\n")
         assert st.status == 200
@@ -490,6 +502,7 @@ test "public rate limiter enforces 60s window and disabled portal returns 404" {
         ai_model: "gemma3:4b",
         ai_timeout_ms: 45_000u64,
         ai_allow_private_urls: false,
+        ai_queue_worker_enabled: false,
         public_portal_enabled: false,
         public_cors_origin: "*",
         public_rate_limit_per_min: 120u32,
@@ -497,6 +510,8 @@ test "public rate limiter enforces 60s window and disabled portal returns 404" {
     }
     let lim_p = new_rate_limiter()
     defer release_rate_limiter(move lim_p)
+    let wake_p = std.sync.Shared.new_atomic(false)
+    defer std.sync.Shared.release_atomic(move wake_p)
     provide {
         std.sys.Clock.Fixed,
         std.sys.Random.Fixed,
@@ -504,9 +519,73 @@ test "public rate limiter enforces 60s window and disabled portal returns 404" {
         std.sys.Stdio.Capture,
         sql.Recorder(.Postgres),
         http.Client.Stub(http.ClientStubConfig.empty()),
-        CastlineApp(cfg, lim_p),
+        CastlineApp(cfg, lim_p, wake_p),
     } {
         let st = http.call(.Get, "/api/public/summary", "")
         assert st.status == 404
     }
+}
+
+test "AI queue auto-create decision requires high confidence, model, and matched brand" {
+    let base = CarIdentifyResponseDto {
+        vehicle_manufacturer: .Some("Porsche"),
+        vehicle_model: .Some("911 GT3 RS"),
+        vehicle_generation: .Some("992"),
+        vehicle_year: .Some(2023i32),
+        category: .Some("Sports Car"),
+        colour: .Some("Guards Red"),
+        livery: .None,
+        country_of_origin: .Some("Germany"),
+        diecast_manufacturer: .Some("Mini GT"),
+        scale: .Some("1:64"),
+        series: .None,
+        casting_number: .None,
+        product_number: .None,
+        release_year: .Some(2024i32),
+        edition: .Some("Limited Edition"),
+        variant: .None,
+        material: .Some("Diecast"),
+        packaging_type: .Some("Box"),
+        notes: .Some("Nice casting"),
+        confidence: .Some("high"),
+        matched_vehicle_manufacturer_id: .Some("11111111-1111-1111-1111-111111111111"),
+        matched_diecast_manufacturer_id: .Some("22222222-2222-2222-2222-222222222222"),
+        matched_scale_id: .Some("33333333-3333-3333-3333-333333333333"),
+        matched_series_id: .None,
+        matched_edition_id: .None,
+        matched_category_id: .None,
+        model_used: "gemma3:4b",
+        wiki_url: .Some("https://hotwheels.fandom.com/wiki/Porsche_911_GT3_RS"),
+        wiki_title: .Some("Porsche 911 GT3 RS"),
+    }
+    assert should_auto_create_from_identify(base)
+    let built = build_auto_create_car_data(base, .Some("44444444-4444-4444-4444-444444444444"), false)
+    assert built.is_some()
+    if built is .Some(d) {
+        assert d.vehicle_model == "911 GT3 RS"
+        assert d.diecast_manufacturer_id == "22222222-2222-2222-2222-222222222222"
+        assert d.location_id == .Some("44444444-4444-4444-4444-444444444444")
+        assert !d.is_public
+        assert d.reference_links == "[\"https://hotwheels.fandom.com/wiki/Porsche_911_GT3_RS\"]"
+        assert d.quantity == 1i64
+    }
+
+    let med = base
+    med.confidence = .Some("medium")
+    assert !should_auto_create_from_identify(med)
+    assert build_auto_create_car_data(med, .None, true).is_none()
+
+    let low = base
+    low.confidence = .Some("low")
+    assert !should_auto_create_from_identify(low)
+
+    let no_brand = base
+    no_brand.matched_diecast_manufacturer_id = .None
+    assert !should_auto_create_from_identify(no_brand)
+    assert auto_create_review_hint(no_brand).is_some()
+
+    let no_model = base
+    no_model.vehicle_model = .Some("   ")
+    assert !should_auto_create_from_identify(no_model)
+    assert auto_create_review_hint(no_model).is_some()
 }

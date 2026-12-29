@@ -16,6 +16,7 @@ pub struct AppConfig {
     pub ai_model: str,
     pub ai_timeout_ms: u64,
     pub ai_allow_private_urls: bool,
+    pub ai_queue_worker_enabled: bool,
     pub public_portal_enabled: bool,
     pub public_cors_origin: str,
     pub public_rate_limit_per_min: u32,
@@ -79,6 +80,8 @@ pub fn load_config() -> AppConfig needs { std.sys.Env } {
         .Some(v) => v == "true" || v == "1",
         .None => ai_base_url.starts_with("http://"),
     }
+    let ai_worker_env = std.sys.Env.var("AI_QUEUE_WORKER") ?? "true"
+    let ai_queue_worker_enabled = ai_worker_env != "false" && ai_worker_env != "0"
 
     let pub_enabled_env = std.sys.Env.var("PUBLIC_PORTAL_ENABLED") ?? "false"
     let public_portal_enabled = pub_enabled_env == "true" || pub_enabled_env == "1"
@@ -109,6 +112,7 @@ pub fn load_config() -> AppConfig needs { std.sys.Env } {
         ai_model: ai_model,
         ai_timeout_ms: ai_timeout_ms,
         ai_allow_private_urls: ai_allow_private_urls,
+        ai_queue_worker_enabled: ai_queue_worker_enabled,
         public_portal_enabled: public_portal_enabled,
         public_cors_origin: public_cors_origin,
         public_rate_limit_per_min: rl_clamped.to_u32(),

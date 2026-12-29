@@ -45,6 +45,24 @@ export const aiModelsQueryOptions = () =>
     retry: false,
   });
 
+export const aiQueueListQueryOptions = (status?: string) =>
+  queryOptions({
+    queryKey: queryKeys.aiQueue.list(status),
+    queryFn: () => api.aiQueue.list(status),
+    refetchInterval: (query) => {
+      const counts = query.state.data?.counts;
+      if (counts && counts.queued + counts.processing > 0) return 3_000;
+      return 30_000;
+    },
+  });
+
+export const aiQueueJobQueryOptions = (id: string) =>
+  queryOptions({
+    queryKey: queryKeys.aiQueue.detail(id),
+    queryFn: () => api.aiQueue.get(id),
+    enabled: Boolean(id),
+  });
+
 export const carsInfiniteQueryOptions = (params: Omit<ListCarsParams, 'offset'>) => {
   const limit = params.limit ?? CARS_PAGE_SIZE;
   return infiniteQueryOptions({

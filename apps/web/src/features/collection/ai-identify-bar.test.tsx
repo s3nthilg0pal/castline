@@ -7,12 +7,17 @@ import { AiIdentifyBar } from './ai-identify-bar';
 afterEach(() => cleanup());
 
 const statusMock = vi.fn();
-const identifyMock = vi.fn();
+const enqueueMock = vi.fn();
+const navigateMock = vi.fn();
+
+vi.mock('@tanstack/react-router', () => ({
+  useNavigate: () => navigateMock,
+}));
 
 vi.mock('@/lib/api', () => ({
   api: {
     ai: { status: () => statusMock() as Promise<unknown> },
-    cars: { identify: (...args: unknown[]) => identifyMock(...args) as Promise<unknown> },
+    aiQueue: { enqueue: (...args: unknown[]) => enqueueMock(...args) as Promise<unknown> },
   },
 }));
 
@@ -39,8 +44,8 @@ describe('AiIdentifyBar', () => {
     expect(btn.disabled).toBe(true);
   });
 
-  it('calls identify API, invokes onApply, and shows unmatched reference create button', async () => {
-    const onApply = vi.fn();
+  it('queues photo via aiQueue.enqueue, invokes onQueued, and shows unmatched reference create button', async () => {
+    const onQueued = vi.fn();
     const onCreate = vi.fn().mockResolvedValue(undefined);
     const result = {
       vehicle_manufacturer: 'Porsche',
@@ -55,12 +60,14 @@ describe('AiIdentifyBar', () => {
     };
 
     statusMock.mockResolvedValueOnce({ enabled: true, model: 'mock-vision-1' });
-    identifyMock.mockResolvedValueOnce(result);
+    enqueueMock.mockResolvedValueOnce({ id: 'job-1', status: 'queued' });
 
     renderWithQuery(
       <AiIdentifyBar
         files={[sampleFile]}
-        onApply={onApply}
+        defaultLocationId="loc-1"
+        isPublic={false}
+        onQueued={onQueued}
         lastResult={result}
         unmatchedItems={[{ key: 'brand', kind: 'brand', label: 'Pop Race', onCreate }]}
       />,
@@ -72,8 +79,13 @@ describe('AiIdentifyBar', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Identify with AI/i }));
     await waitFor(() => {
-      expect(identifyMock).toHaveBeenCalledTimes(1);
-      expect(onApply).toHaveBeenCalledWith(result);
+      expect(enqueueMock).toHaveBeenCalledTimes(1);
+      expect(enqueueMock).toHaveBeenCalledWith(sampleFile, {
+        filename: 'car.png',
+        defaultLocationId: 'loc-1',
+        isPublic: false,
+      });
+      expect(onQueued).toHaveBeenCalledTimes(1);
     });
 
     expect(screen.getByText('high confidence')).toBeTruthy();
