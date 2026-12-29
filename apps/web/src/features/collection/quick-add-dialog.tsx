@@ -261,7 +261,7 @@ export function QuickAddDialog({ open, onOpenChange, defaultLocationId }: QuickA
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="max-w-xl max-h-[90dvh] overflow-y-auto overflow-x-hidden p-4 sm:p-6">
         <DialogHeader>
           <DialogTitle>Quick Add Car</DialogTitle>
           <DialogDescription>
@@ -270,7 +270,7 @@ export function QuickAddDialog({ open, onOpenChange, defaultLocationId }: QuickA
         </DialogHeader>
 
         <form
-          className="space-y-4"
+          className="min-w-0 space-y-4"
           onSubmit={(e) => {
             e.preventDefault();
             void handleSave(false);
@@ -299,7 +299,7 @@ export function QuickAddDialog({ open, onOpenChange, defaultLocationId }: QuickA
             onDismissResult={() => setAiResult(null)}
           />
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 [&>*]:min-w-0">
             <div className="space-y-1.5 sm:col-span-2">
               <Label htmlFor="qa-model">
                 Vehicle Model <span className="text-destructive">*</span>

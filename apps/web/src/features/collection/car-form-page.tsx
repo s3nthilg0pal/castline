@@ -388,7 +388,7 @@ export function CarFormPage({
   }
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6 px-4 py-6 sm:px-6 lg:px-8">
+    <div className="mx-auto max-w-4xl space-y-6 overflow-x-clip px-4 py-6 sm:px-6 lg:px-8">
       <div className="flex items-center justify-between gap-4">
         <div>
           <Button variant="ghost" size="sm" className="-ml-2 mb-1" asChild>
@@ -560,7 +560,7 @@ export function CarFormPage({
           <CardHeader>
             <CardTitle>Vehicle Information</CardTitle>
           </CardHeader>
-          <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2 [&>*]:min-w-0">
             <form.Field name="vehicle_model">
               {(field) => (
                 <div className="space-y-1.5 sm:col-span-2">
@@ -692,7 +692,7 @@ export function CarFormPage({
           <CardHeader>
             <CardTitle>Diecast Information</CardTitle>
           </CardHeader>
-          <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2 [&>*]:min-w-0">
             <form.Field name="diecast_manufacturer_id">
               {(field) => (
                 <div className="space-y-1.5">
@@ -900,7 +900,7 @@ export function CarFormPage({
           <CardHeader>
             <CardTitle>Ownership & Storage</CardTitle>
           </CardHeader>
-          <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2 [&>*]:min-w-0">
             <form.Field name="quantity">
               {(field) => (
                 <div className="space-y-1.5">

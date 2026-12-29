@@ -84,7 +84,7 @@ export function Combobox({
           aria-label={ariaLabel}
           disabled={disabled}
           className={cn(
-            'w-full justify-between font-normal px-3 bg-background hover:bg-background',
+            'w-full min-w-0 justify-between font-normal px-3 bg-background hover:bg-background',
             !selected && 'text-muted-foreground',
             className,
           )}
@@ -115,14 +115,14 @@ export function Combobox({
           </span>
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-[var(--radix-popover-trigger-width)] min-w-[220px] p-1.5">
+      <PopoverContent className="w-[var(--radix-popover-trigger-width)] sm:min-w-[220px] max-w-[calc(100vw-2rem)] p-1.5">
         <div className="flex items-center gap-2 border-b border-border px-2 pb-1.5 mb-1">
           <MagnifyingGlass size={14} className="text-muted-foreground shrink-0" />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={searchPlaceholder}
-            className="w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+            className="w-full min-w-0 bg-transparent text-base md:text-sm outline-none placeholder:text-muted-foreground"
             autoFocus
           />
         </div>
